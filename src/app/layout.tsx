@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Shopify Listing Optimiser",
-  description: "AI-powered product listing generator for Shopify sellers",
+  title: "Copyledger",
+  description: "Shopify product copy with a change ledger and rollback: every generated listing change is tracked and reversible",
 };
 
 export default function RootLayout({

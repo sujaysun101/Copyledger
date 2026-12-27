@@ -63,10 +63,10 @@ export default function Home() {
     <div className="min-h-screen bg-gradient-to-br from-green-50 to-emerald-50">
       <header className="bg-white border-b px-6 py-4 shadow-sm">
         <div className="max-w-5xl mx-auto flex items-center gap-3">
-          <div className="w-8 h-8 bg-green-600 rounded-lg flex items-center justify-center text-white text-sm font-bold">S</div>
+          <div className="w-8 h-8 bg-green-600 rounded-lg flex items-center justify-center text-white text-sm font-bold">C</div>
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">Shopify Listing Optimiser</h1>
-            <p className="text-xs text-slate-500">AI-powered product listing generator</p>
+            <h1 className="text-lg font-semibold text-slate-900">Copyledger</h1>
+            <p className="text-xs text-slate-500">Shopify product copy with a change ledger and rollback: every generated listing change is tracked and reversible</p>
           </div>
         </div>
       </header>
