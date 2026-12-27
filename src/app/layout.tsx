@@ -13,8 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Copyledger",
-  description: "Shopify product copy with a change ledger and rollback: every generated listing change is tracked and reversible",
+  title: "Copyledger — Human-in-the-Loop Product Listing Rewrites & Factual-Diff Ledger",
+  description:
+    "Audit weak ecommerce SKUs, rewrite product listings with category tone guardrails, catch hallucinated specs before publish, and roll back any change in one click.",
 };
 
 export default function RootLayout({
@@ -27,7 +28,9 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col bg-background text-foreground">
+        {children}
+      </body>
     </html>
   );
 }
