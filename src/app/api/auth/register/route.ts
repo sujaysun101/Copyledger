@@ -1,0 +1,82 @@
+import crypto from "crypto";
+import { NextRequest, NextResponse } from "next/server";
+import {
+  getSessionCookieOptions,
+  getUserStore,
+  hashPassword,
+  signSessionToken,
+} from "@/lib/auth";
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json()) as {
+      name?: string;
+      storeName?: string;
+      email?: string;
+      password?: string;
+    };
+
+    const name = (body.name || "").trim();
+    const storeName = (body.storeName || "").trim() || "My Commerce Store";
+    const email = (body.email || "").trim().toLowerCase();
+    const password = body.password || "";
+
+    if (!name || name.length < 2) {
+      return NextResponse.json({ error: "Please enter your name." }, { status: 400 });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json({ error: "Please enter a valid email address." }, { status: 400 });
+    }
+    if (password.length < 8) {
+      return NextResponse.json(
+        { error: "Password must be at least 8 characters long." },
+        { status: 400 }
+      );
+    }
+
+    const users = getUserStore();
+    if (users.has(email)) {
+      return NextResponse.json(
+        { error: "An account with this email already exists. Try signing in." },
+        { status: 409 }
+      );
+    }
+
+    const userId = `usr_${crypto.randomBytes(8).toString("hex")}`;
+    const storedUser = {
+      id: userId,
+      email,
+      name,
+      storeName,
+      passwordHash: hashPassword(password),
+      isDemo: false,
+      createdAt: new Date().toISOString(),
+    };
+    users.set(email, storedUser);
+
+    const token = signSessionToken({
+      id: storedUser.id,
+      email: storedUser.email,
+      name: storedUser.name,
+      storeName: storedUser.storeName,
+      isDemo: false,
+    });
+
+    const response = NextResponse.json(
+      {
+        user: {
+          id: storedUser.id,
+          email: storedUser.email,
+          name: storedUser.name,
+          storeName: storedUser.storeName,
+          isDemo: false,
+        },
+      },
+      { status: 201 }
+    );
+    response.cookies.set(getSessionCookieOptions().name, token, getSessionCookieOptions());
+    return response;
+  } catch {
+    return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+  }
+}
