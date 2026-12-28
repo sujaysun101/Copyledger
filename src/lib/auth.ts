@@ -1,8 +1,9 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
+import { isValidRole, maskEmail, type UserRole } from "./rbac";
 import { SESSION_COOKIE_NAME, type SessionPayload } from "./session-edge";
 
-export { SESSION_COOKIE_NAME, type SessionPayload };
+export { SESSION_COOKIE_NAME, type SessionPayload, type UserRole };
 
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
@@ -11,9 +12,20 @@ export interface StoredUser {
   email: string;
   name: string;
   storeName: string;
+  role: UserRole;
   passwordHash: string; // `${saltHex}:${derivedHex}`
   isDemo: boolean;
   createdAt: string;
+}
+
+export interface AdminConfigStatus {
+  emailConfigured: boolean;
+  passwordConfigured: boolean;
+  nameConfigured: boolean;
+  adminSeeded: boolean;
+  authSecretConfigured: boolean;
+  adminEmailMasked: string | null;
+  adminName: string;
 }
 
 function getAuthSecret(): string {
@@ -93,6 +105,7 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
       !payload ||
       typeof payload.id !== "string" ||
       typeof payload.email !== "string" ||
+      !isValidRole(payload.role) ||
       typeof payload.exp !== "number"
     ) {
       return null;
@@ -130,7 +143,49 @@ export async function getServerSession(): Promise<SessionPayload | null> {
 // for multi-tenant production persistence, connect PostgreSQL or the FastAPI backend.
 const globalForAuth = globalThis as unknown as {
   __copyledgerUsers?: Map<string, StoredUser>;
+  __copyledgerAdminSeedKey?: string;
 };
+
+function ensureEnvAdminSeeded(map: Map<string, StoredUser>): void {
+  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || "";
+  const adminName = (process.env.ADMIN_NAME || "").trim() || "Workspace Administrator";
+  const adminStoreName = (process.env.ADMIN_STORE_NAME || "").trim() || "Copyledger Admin";
+
+  if (!adminEmail || !adminPassword) {
+    return;
+  }
+
+  // Track a non-plaintext digest so seeding stays idempotent without re-hashing on every request.
+  const seedKey = crypto
+    .createHash("sha256")
+    .update(`${adminEmail}|${adminName}|${adminStoreName}|${adminPassword}`)
+    .digest("hex");
+
+  const existing = map.get(adminEmail);
+  if (globalForAuth.__copyledgerAdminSeedKey === seedKey && existing && existing.role === "admin") {
+    return;
+  }
+
+  // Remove any previously env-seeded admin under an older email to avoid stale duplicates.
+  for (const [key, user] of map.entries()) {
+    if (user.id === "usr_admin_env" && key !== adminEmail) {
+      map.delete(key);
+    }
+  }
+
+  map.set(adminEmail, {
+    id: "usr_admin_env",
+    email: adminEmail,
+    name: adminName,
+    storeName: adminStoreName,
+    role: "admin",
+    passwordHash: hashPassword(adminPassword),
+    isDemo: false,
+    createdAt: existing?.createdAt || "2026-12-01T08:00:00.000Z",
+  });
+  globalForAuth.__copyledgerAdminSeedKey = seedKey;
+}
 
 export function getUserStore(): Map<string, StoredUser> {
   if (!globalForAuth.__copyledgerUsers) {
@@ -141,13 +196,32 @@ export function getUserStore(): Map<string, StoredUser> {
       email: demoEmail,
       name: "Demo Catalog Manager",
       storeName: "Hearth & Trail Supply",
+      role: "editor",
       passwordHash: hashPassword("demo-copyledger-2026"),
       isDemo: true,
       createdAt: "2026-12-01T09:00:00.000Z",
     });
     globalForAuth.__copyledgerUsers = map;
   }
+  ensureEnvAdminSeeded(globalForAuth.__copyledgerUsers);
   return globalForAuth.__copyledgerUsers;
+}
+
+export function getAdminConfigStatus(): AdminConfigStatus {
+  const emailRaw = (process.env.ADMIN_EMAIL || "").trim();
+  const passwordConfigured = Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length > 0);
+  const nameRaw = (process.env.ADMIN_NAME || "").trim();
+  const authSecretConfigured = Boolean(process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim().length > 0);
+
+  return {
+    emailConfigured: emailRaw.length > 0,
+    passwordConfigured,
+    nameConfigured: nameRaw.length > 0,
+    adminSeeded: emailRaw.length > 0 && passwordConfigured,
+    authSecretConfigured,
+    adminEmailMasked: emailRaw.length > 0 ? maskEmail(emailRaw) : null,
+    adminName: nameRaw.length > 0 ? nameRaw : "Workspace Administrator",
+  };
 }
 
 export function getDemoUserPayload(): Omit<SessionPayload, "exp"> {
@@ -156,6 +230,7 @@ export function getDemoUserPayload(): Omit<SessionPayload, "exp"> {
     email: "demo@copyledger.app",
     name: "Demo Catalog Manager",
     storeName: "Hearth & Trail Supply",
+    role: "editor",
     isDemo: true,
   };
 }

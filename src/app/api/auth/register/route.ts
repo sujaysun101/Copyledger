@@ -43,11 +43,14 @@ export async function POST(req: NextRequest) {
     }
 
     const userId = `usr_${crypto.randomBytes(8).toString("hex")}`;
+    // Self-registered accounts always receive the least-privileged operator role ("editor").
+    const assignedRole = "editor" as const;
     const storedUser = {
       id: userId,
       email,
       name,
       storeName,
+      role: assignedRole,
       passwordHash: hashPassword(password),
       isDemo: false,
       createdAt: new Date().toISOString(),
@@ -59,6 +62,7 @@ export async function POST(req: NextRequest) {
       email: storedUser.email,
       name: storedUser.name,
       storeName: storedUser.storeName,
+      role: storedUser.role,
       isDemo: false,
     });
 
@@ -69,6 +73,7 @@ export async function POST(req: NextRequest) {
           email: storedUser.email,
           name: storedUser.name,
           storeName: storedUser.storeName,
+          role: storedUser.role,
           isDemo: false,
         },
       },

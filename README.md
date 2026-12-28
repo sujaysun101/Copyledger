@@ -27,15 +27,17 @@ Copyledger pairs a modern Next.js 16 (App Router) workspace with deterministic P
 | `/app/optimizer` | **Rewrite Pipeline & Factual-Diff Guard** — pick or paste a SKU, run deterministic SEO & spec-drift checks, rewrite via `/api/optimize-listing`, save revision to Change Ledger, export CSV |
 | `/app/ledger` | **Versioned Change Ledger** — before/after diff timeline with author/timestamp and **1-click Rollback** |
 | `/app/settings` | **Brand Voice & Marketplace Rules** — category tone preset, banned buzzwords, Shopify/Amazon/GMC length caps, account info, sign out |
+| `/app/admin` | **RBAC Admin Console** — server-side guarded (`admin` only; non-admins get HTTP 403 Access Denied), showing role matrix, rollback guard status, env config check (no secrets), and masked account audit directory |
 
 ### API Routes
-- `POST /api/auth/register` — Creates user account, hashes password with `scryptSync` + random salt, issues signed `HttpOnly; SameSite=Lax` cookie
-- `POST /api/auth/login` — Email/password login (`timingSafeEqual`) or `{ demo: true }` demo store session
+- `POST /api/auth/register` — Creates user account (always assigned least-privileged `editor` role), hashes password with `scryptSync` + random salt, issues signed `HttpOnly; SameSite=Lax` cookie
+- `POST /api/auth/login` — Email/password login (`timingSafeEqual`) or `{ demo: true }` demo store session (`editor` role)
 - `POST /api/auth/logout` — Clears session cookie
-- `GET /api/auth/me` — Returns current authenticated session user
+- `GET /api/auth/me` — Returns current authenticated session user including `role` (`"admin" | "editor" | "viewer"`)
+- `GET /api/admin/overview` — Protected RBAC audit endpoint (`401` logged out, `403` for `editor`/`viewer`, catalog/role audit metadata for `admin`)
 - `POST /api/optimize-listing` — Protected endpoint that rewrites listings using Claude (`ANTHROPIC_API_KEY` optional) and gracefully falls back to a deterministic factual rewrite when no API key is configured, returning both `factualDiff` and `seoScore`
 
-Route protection for `/app/:path*` is enforced by `src/middleware.ts` (Edge-compatible HMAC-SHA256 verification via Web Crypto API) and re-verified inside the Server Component `src/app/app/layout.tsx`.
+Route protection for `/app/:path*` is enforced by `src/middleware.ts` (Edge-compatible HMAC-SHA256 verification via Web Crypto API) and re-verified inside the Server Component `src/app/app/layout.tsx`. Role-based authorization (`admin > editor > viewer`) is enforced server-side via `hasRole()` / `requireRole()` in `src/lib/rbac.ts`.
 
 ## Tech Stack
 
@@ -54,10 +56,23 @@ Open [http://localhost:3000](http://localhost:3000) and click **Open demo catalo
 
 ### Environment Variables
 
+See `.env.example` for a template. Never commit `.env.local` or plaintext secrets.
+
 | Variable | Required | Description |
 | --- | --- | --- |
 | `AUTH_SECRET` | Recommended in production | Secret used for HMAC-SHA256 session cookie signing. Uses a safe development fallback locally when unset. |
 | `ANTHROPIC_API_KEY` | Optional | Enables Claude AI rewrites in `/api/optimize-listing`. When unset or unavailable, the app automatically falls back to deterministic spec-preserving rewrites. |
+| `ADMIN_EMAIL` | Optional | Email address for the idempotently seeded default `admin` account. |
+| `ADMIN_PASSWORD` | Optional | Password for the seeded `admin` account (required alongside `ADMIN_EMAIL` to activate seeding; hashed with `scryptSync` in memory, never logged or exposed). |
+| `ADMIN_NAME` | Optional | Display name for the seeded `admin` account (defaults to `Workspace Administrator`). |
+
+### RBAC Roles
+
+| Role | Rank | Capabilities |
+| --- | --- | --- |
+| `admin` | 3 | Full workspace access, rollback approval guard override, `/app/admin`, and `GET /api/admin/overview` |
+| `editor` | 2 | Catalog overview, rewrite optimizer, factual-diff checks, draft revisions, CSV export (default for signup & demo) |
+| `viewer` | 1 | Read-only catalog overview, SEO scores, change ledger history, and CSV export |
 
 ## Persistence Note (Demo vs. Production)
 
@@ -70,5 +85,6 @@ Open [http://localhost:3000](http://localhost:3000) and click **Open demo catalo
 npx tsc --noEmit
 npm run lint
 npm run build
+node --test tests/test_rbac_smoke.mjs
 python -m unittest discover -s tests -v
 ```

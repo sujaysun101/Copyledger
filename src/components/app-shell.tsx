@@ -8,6 +8,7 @@ import {
   Sparkles,
   History,
   Settings,
+  ShieldCheck,
   LogOut,
   Menu,
   X,
@@ -21,10 +22,11 @@ import { cn } from "@/lib/utils";
 import type { SessionPayload } from "@/lib/session-edge";
 
 const NAV_ITEMS = [
-  { href: "/app", label: "Catalog Overview", icon: LayoutDashboard, exact: true },
-  { href: "/app/optimizer", label: "Rewrite Optimizer", icon: Sparkles, exact: false },
-  { href: "/app/ledger", label: "Change Ledger", icon: History, exact: false },
-  { href: "/app/settings", label: "Voice & Rules", icon: Settings, exact: false },
+  { href: "/app", label: "Catalog Overview", icon: LayoutDashboard, exact: true, adminOnly: false },
+  { href: "/app/optimizer", label: "Rewrite Optimizer", icon: Sparkles, exact: false, adminOnly: false },
+  { href: "/app/ledger", label: "Change Ledger", icon: History, exact: false, adminOnly: false },
+  { href: "/app/settings", label: "Voice & Rules", icon: Settings, exact: false, adminOnly: false },
+  { href: "/app/admin", label: "Admin Console", icon: ShieldCheck, exact: false, adminOnly: true },
 ];
 
 export function AppShell({
@@ -49,6 +51,10 @@ export function AppShell({
       setSigningOut(false);
     }
   }
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.adminOnly || user.role === "admin"
+  );
 
   const currentNav =
     NAV_ITEMS.find((item) =>
@@ -106,7 +112,7 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 space-y-1 px-3 py-2">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const active = item.exact
               ? pathname === item.href
               : pathname.startsWith(item.href);
@@ -152,8 +158,8 @@ export function AppShell({
               <p className="truncate text-xs font-semibold text-slate-900">
                 {user.name}
               </p>
-              <p className="text-[11px] text-slate-500">
-                {user.isDemo ? "Sandbox session" : "Catalog operator"}
+              <p className="text-[11px] text-slate-500 capitalize">
+                {user.role} &middot; {user.isDemo ? "Sandbox" : "Active"}
               </p>
             </div>
           </div>
