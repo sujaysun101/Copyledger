@@ -1,6 +1,8 @@
 // Edge-compatible HMAC-SHA256 session verification using Web Crypto API.
 // Used by src/middleware.ts so route protection works in both Edge and Node runtimes.
 
+import type { UserRole } from "./rbac";
+
 export const SESSION_COOKIE_NAME = "copyledger_session";
 
 export interface SessionPayload {
@@ -8,8 +10,13 @@ export interface SessionPayload {
   email: string;
   name: string;
   storeName: string;
+  role: UserRole;
   isDemo: boolean;
   exp: number; // unix epoch seconds
+}
+
+function isRoleValue(value: unknown): value is UserRole {
+  return value === "admin" || value === "editor" || value === "viewer";
 }
 
 function getAuthSecret(): string {
@@ -81,6 +88,7 @@ export async function verifySessionTokenEdge(token: string | undefined): Promise
       !payload ||
       typeof payload.id !== "string" ||
       typeof payload.email !== "string" ||
+      !isRoleValue(payload.role) ||
       typeof payload.exp !== "number"
     ) {
       return null;

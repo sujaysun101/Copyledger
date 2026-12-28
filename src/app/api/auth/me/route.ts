@@ -15,6 +15,7 @@ export async function GET(req: NextRequest) {
       email: session.email,
       name: session.name,
       storeName: session.storeName,
+      role: session.role,
       isDemo: session.isDemo,
     },
   });

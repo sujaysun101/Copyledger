@@ -42,6 +42,7 @@ export async function POST(req: NextRequest) {
       email: user.email,
       name: user.name,
       storeName: user.storeName,
+      role: user.role,
       isDemo: user.isDemo,
     };
     const token = signSessionToken(payload);
