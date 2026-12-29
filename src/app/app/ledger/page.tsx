@@ -5,47 +5,63 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   History,
+  Lock,
   RotateCcw,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { LedgerRevision } from "@/lib/catalog-data";
-import { loadCatalog, loadLedger, saveCatalog, saveLedger } from "@/lib/storage";
 
 type LedgerFilter = "all" | "active" | "flagged" | "rolled_back";
 
-function nextRollbackId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `rev_${crypto.randomUUID().slice(0, 8)}`;
-  }
-  return `rev_${Math.random().toString(36).slice(2, 10)}`;
-}
-
 export default function ChangeLedgerPage() {
-  const [userKey, setUserKey] = useState("demo");
-  const [authorName, setAuthorName] = useState("Catalog Manager");
+  const [userRole, setUserRole] = useState<"admin" | "editor" | "viewer">("editor");
   const [ledger, setLedger] = useState<LedgerRevision[]>([]);
   const [filter, setFilter] = useState<LedgerFilter>("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+
+  const canRollback = userRole === "admin";
+
+  async function loadAll() {
+    const [meRes, ledRes] = await Promise.all([fetch("/api/auth/me"), fetch("/api/ledger")]);
+    if (meRes.ok) {
+      const me = await meRes.json();
+      if (me?.user?.role) setUserRole(me.user.role);
+    }
+    if (ledRes.ok) {
+      const data = await ledRes.json();
+      const revs: LedgerRevision[] = Array.isArray(data.revisions) ? data.revisions : [];
+      setLedger(revs);
+      if (!expandedId && revs[0]) setExpandedId(revs[0].id);
+    }
+  }
 
   useEffect(() => {
     let active = true;
-    fetch("/api/auth/me")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+    Promise.all([fetch("/api/auth/me"), fetch("/api/ledger")])
+      .then(async ([meRes, ledRes]) => {
         if (!active) return;
-        const key = data?.user?.id || "demo";
-        setUserKey(key);
-        setAuthorName(data?.user?.name || "Catalog Manager");
-        const revs = loadLedger(key);
-        setLedger(revs);
-        if (revs[0]) setExpandedId(revs[0].id);
+        if (meRes.ok) {
+          const me = await meRes.json();
+          if (me?.user?.role) setUserRole(me.user.role);
+        }
+        if (ledRes.ok) {
+          const data = await ledRes.json();
+          const revs: LedgerRevision[] = Array.isArray(data.revisions) ? data.revisions : [];
+          setLedger(revs);
+          if (revs[0]) setExpandedId(revs[0].id);
+        }
+      })
+      .catch(() => {
+        if (active) setNotice({ kind: "err", text: "Failed to load Change Ledger." });
       });
     return () => {
       active = false;
@@ -61,47 +77,29 @@ export default function ChangeLedgerPage() {
     });
   }, [ledger, filter]);
 
-  function handleRollback(target: LedgerRevision) {
-    const nowIso = new Date().toISOString();
-    const catalog = loadCatalog(userKey);
-    const updatedCatalog = catalog.map((item) => {
-      if (item.sku !== target.sku) return item;
-      return {
-        ...item,
-        title: target.before.title,
-        currentDescription: target.before.description,
-        metaDescription: target.before.metaDescription,
-        updatedAt: nowIso,
-        lastAuthor: `${authorName} (Rollback)`,
-        specDriftWarning: false,
-      };
-    });
-    saveCatalog(userKey, updatedCatalog);
-
-    const rollbackRevision: LedgerRevision = {
-      id: nextRollbackId(),
-      sku: target.sku,
-      productName: target.productName,
-      author: authorName,
-      timestamp: nowIso,
-      mode: "rollback",
-      summary: `Rolled back ${target.id} to previous verified title & description.`,
-      before: { ...target.after },
-      after: { ...target.before },
-      addedFacts: [],
-      droppedFacts: [],
-      addedPromises: [],
-      safe: true,
-    };
-
-    const nextLedger = [
-      rollbackRevision,
-      ...ledger.map((r) => (r.id === target.id ? { ...r, rolledBack: true } : r)),
-    ];
-    setLedger(nextLedger);
-    saveLedger(userKey, nextLedger);
-    setExpandedId(rollbackRevision.id);
-    setNotice(`Restored ${target.sku} to its previous version (before ${target.id}).`);
+  async function handleRollback(target: LedgerRevision) {
+    setRollingBackId(target.id);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/ledger/${encodeURIComponent(target.id)}/rollback`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ kind: "err", text: data.error || "Rollback failed." });
+        return;
+      }
+      setNotice({
+        kind: "ok",
+        text: `Restored ${target.sku} to its previous verified state (before ${target.id}).`,
+      });
+      setExpandedId(data.rollbackRevision?.id ?? null);
+      await loadAll();
+    } catch {
+      setNotice({ kind: "err", text: "Network error while executing rollback." });
+    } finally {
+      setRollingBackId(null);
+    }
   }
 
   return (
@@ -114,8 +112,9 @@ export default function ChangeLedgerPage() {
               Versioned Change Ledger
             </CardTitle>
             <CardDescription className="text-xs">
-              Every listing rewrite is logged with before/after copy, factual-diff findings, and
-              1-click rollback persisted in your browser&apos;s <code className="font-mono">localStorage</code>.
+              Server-persisted audit timeline with before/after copy, factual-diff findings, and
+              RBAC-protected 1-click rollback (<code className="font-mono">admin</code> role
+              enforced server-side).
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -123,7 +122,7 @@ export default function ChangeLedgerPage() {
               [
                 { id: "all", label: "All" },
                 { id: "active", label: "Active" },
-                { id: "flagged", label: "Spec-Drift Flagged" },
+                { id: "flagged", label: "Flagged" },
                 { id: "rolled_back", label: "Rolled Back" },
               ] as const
             ).map((pill) => (
@@ -144,21 +143,45 @@ export default function ChangeLedgerPage() {
         </CardHeader>
       </Card>
 
-      {notice && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          <span className="inline-flex items-center gap-2 font-medium">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            {notice}
+      {!canRollback && (
+        <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          <Lock className="h-4 w-4 text-slate-500 shrink-0" />
+          <span>
+            Rollback guard active: your session role is <strong>{userRole}</strong>. Executing
+            rollbacks requires an <strong>admin</strong> account (enforced by{" "}
+            <code className="font-mono">POST /api/ledger/[id]/rollback</code>).
           </span>
-          <Link href="/app" className="text-xs font-semibold underline">
-            Return to Catalog Overview
-          </Link>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3 text-sm ${
+            notice.kind === "ok"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : "border-red-200 bg-red-50 text-red-700"
+          }`}
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            {notice.kind === "ok" ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 text-red-600" />
+            )}
+            {notice.text}
+          </span>
+          {notice.kind === "ok" && (
+            <Link href="/app" className="text-xs font-semibold underline">
+              Return to Catalog Overview
+            </Link>
+          )}
         </div>
       )}
 
       <div className="space-y-4">
         {filtered.map((rev) => {
           const isExpanded = expandedId === rev.id;
+          const bannedHits = rev.bannedHits ?? [];
           return (
             <Card
               key={rev.id}
@@ -185,6 +208,10 @@ export default function ChangeLedgerPage() {
                       </span>
                       {rev.mode === "rollback" ? (
                         <Badge className="bg-slate-900 text-white text-[10px]">Rollback</Badge>
+                      ) : rev.mode === "import" ? (
+                        <Badge className="bg-blue-50 text-blue-700 border-blue-200 text-[10px]">
+                          CSV Import
+                        </Badge>
                       ) : rev.safe ? (
                         <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 gap-1 text-[10px]">
                           <CheckCircle2 className="h-3 w-3" />
@@ -194,6 +221,12 @@ export default function ChangeLedgerPage() {
                         <Badge className="bg-amber-50 text-amber-800 border-amber-200 gap-1 text-[10px]">
                           <AlertTriangle className="h-3 w-3" />
                           Spec drift
+                        </Badge>
+                      )}
+                      {bannedHits.length > 0 && (
+                        <Badge className="bg-rose-50 text-rose-700 border-rose-200 gap-1 text-[10px]">
+                          <Ban className="h-3 w-3" />
+                          {bannedHits.length} banned
                         </Badge>
                       )}
                       {rev.rolledBack && (
@@ -241,15 +274,25 @@ export default function ChangeLedgerPage() {
                         </>
                       )}
                     </Button>
-                    {rev.mode !== "rollback" && !rev.rolledBack && (
+                    {rev.mode !== "rollback" && rev.mode !== "import" && !rev.rolledBack && (
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => handleRollback(rev)}
-                        className="gap-1.5 border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                        disabled={!canRollback || rollingBackId === rev.id}
+                        title={
+                          canRollback
+                            ? "Restore previous verified version"
+                            : "Admin role required to approve rollbacks"
+                        }
+                        onClick={() => void handleRollback(rev)}
+                        className="gap-1.5 border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Rollback
+                        {rollingBackId === rev.id
+                          ? "Restoring..."
+                          : canRollback
+                            ? "Rollback"
+                            : "Admin only"}
                       </Button>
                     )}
                   </div>
@@ -259,7 +302,8 @@ export default function ChangeLedgerPage() {
                   <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
                     {(rev.addedFacts.length > 0 ||
                       rev.droppedFacts.length > 0 ||
-                      rev.addedPromises.length > 0) && (
+                      rev.addedPromises.length > 0 ||
+                      bannedHits.length > 0) && (
                       <div className="flex flex-wrap gap-1.5">
                         {rev.addedFacts.map((f) => (
                           <span
@@ -275,6 +319,14 @@ export default function ChangeLedgerPage() {
                             className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700"
                           >
                             + claim: {p}
+                          </span>
+                        ))}
+                        {bannedHits.map((b) => (
+                          <span
+                            key={`ban-${b}`}
+                            className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700"
+                          >
+                            banned: {b}
                           </span>
                         ))}
                         {rev.droppedFacts.map((f) => (

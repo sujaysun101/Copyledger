@@ -1,18 +1,33 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
+import { getWorkspaceSettings, workspaceIdForUser } from "@/lib/db";
 import {
+  MAX_FIELD_LENGTHS,
   buildDeterministicRewrite,
+  checkMarketplaceCompliance,
   checkRewrite,
+  findBannedBuzzwords,
   scoreListing,
   type GeneratedListing,
 } from "@/lib/listing-guard";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { requireRole } from "@/lib/rbac";
 
 export async function POST(req: NextRequest) {
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   const session = verifySessionToken(token);
-  if (!session) {
-    return NextResponse.json({ error: "Please sign in to optimize listings." }, { status: 401 });
+  const access = requireRole(session, "editor");
+  if (!access.ok) {
+    return NextResponse.json({ error: access.error }, { status: access.status });
+  }
+
+  const limit = checkRateLimit(`opt:${access.session.id}`, 40, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded for listing optimization. Please wait a moment." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } }
+    );
   }
 
   try {
@@ -29,16 +44,32 @@ export async function POST(req: NextRequest) {
       targetWords?: number;
     };
 
-    const productName = (body.productName || "").trim();
-    const currentDescription = (body.currentDescription || "").trim();
-    const targetAudience = (body.targetAudience || "").trim();
-    const price = (body.price || "").trim();
-    const category = (body.category || "").trim();
-    const keyword = (body.keyword || productName).trim();
-    const tone = (body.tone || "Direct & Factual").trim();
-    const titleMax = typeof body.titleMax === "number" ? body.titleMax : 70;
-    const metaMax = typeof body.metaMax === "number" ? body.metaMax : 155;
-    const targetWords = typeof body.targetWords === "number" ? body.targetWords : 50;
+    const wsId = workspaceIdForUser(access.session);
+    const settings = getWorkspaceSettings(wsId);
+
+    const productName = (body.productName || "").trim().slice(0, MAX_FIELD_LENGTHS.productName);
+    const currentDescription = (body.currentDescription || "")
+      .trim()
+      .slice(0, MAX_FIELD_LENGTHS.description);
+    const targetAudience = (body.targetAudience || "")
+      .trim()
+      .slice(0, MAX_FIELD_LENGTHS.targetAudience);
+    const price = (body.price || "").trim().slice(0, MAX_FIELD_LENGTHS.price);
+    const category = (body.category || "").trim().slice(0, MAX_FIELD_LENGTHS.category);
+    const keyword = (body.keyword || productName).trim().slice(0, MAX_FIELD_LENGTHS.keyword);
+    const tone = (body.tone || settings.tonePreset || "Direct & Factual").trim();
+    const titleMax =
+      typeof body.titleMax === "number"
+        ? Math.max(20, Math.min(200, body.titleMax))
+        : settings.rules.shopifyTitleMax;
+    const metaMax =
+      typeof body.metaMax === "number"
+        ? Math.max(60, Math.min(320, body.metaMax))
+        : settings.rules.shopifyMetaMax;
+    const targetWords =
+      typeof body.targetWords === "number"
+        ? Math.max(15, Math.min(400, body.targetWords))
+        : settings.rules.targetDescriptionWords;
 
     if (!productName) {
       return NextResponse.json({ error: "Product name is required." }, { status: 400 });
@@ -58,6 +89,7 @@ export async function POST(req: NextRequest) {
               role: "user",
               content: `You are an expert ecommerce catalog editor. Rewrite this existing product listing with strict factual discipline.
 DO NOT invent numbers, dimensions, weights, materials, certifications, warranties, or shipping promises not present in the Current Description.
+DO NOT use any of these banned buzzwords: ${settings.bannedBuzzwords || "(none)"}.
 Apply the requested tone preset: ${tone}.
 
 Product Name: ${productName}
@@ -86,7 +118,7 @@ Return ONLY valid JSON (no markdown fences):
             .trim()
             .replace(/^```json\s*/i, "")
             .replace(/^```\s*/i, "")
-            .replace(/\s*```$/i, "");
+            .replace(/\s*```$/g, "");
           const parsed = JSON.parse(cleaned) as Omit<GeneratedListing, "mode">;
           if (parsed && parsed.optimizedTitle && parsed.fullDescription) {
             listing = {
@@ -105,7 +137,6 @@ Return ONLY valid JSON (no markdown fences):
           }
         }
       } catch {
-        // Gracefully fall back to deterministic rewrite when external API fails
         listing = null;
       }
     }
@@ -121,10 +152,15 @@ Return ONLY valid JSON (no markdown fences):
         tone,
         titleMax,
         metaMax,
+        bannedBuzzwords: settings.bannedBuzzwords,
       });
     }
 
     const diff = checkRewrite(currentDescription, listing.fullDescription);
+    const bannedHits = findBannedBuzzwords(
+      `${listing.optimizedTitle} ${listing.fullDescription}`,
+      settings.bannedBuzzwords
+    );
     const seo = scoreListing(
       listing.optimizedTitle,
       listing.fullDescription,
@@ -132,11 +168,24 @@ Return ONLY valid JSON (no markdown fences):
       listing.seoKeywords,
       targetWords
     );
+    const compliance = checkMarketplaceCompliance(
+      listing.optimizedTitle,
+      listing.fullDescription,
+      listing.metaDescription,
+      {
+        ...settings.rules,
+        shopifyTitleMax: titleMax,
+        shopifyMetaMax: metaMax,
+        targetDescriptionWords: targetWords,
+      }
+    );
 
     return NextResponse.json({
       ...listing,
       factualDiff: diff,
+      bannedHits,
       seoScore: seo,
+      compliance,
     });
   } catch {
     return NextResponse.json({ error: "Failed to process listing request." }, { status: 400 });

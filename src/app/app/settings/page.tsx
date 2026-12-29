@@ -2,7 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, LogOut, RotateCcw, Save, ShieldCheck, Store } from "lucide-react";
+import {
+  CheckCircle2,
+  Lock,
+  LogOut,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Store,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +18,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { DEFAULT_SETTINGS, type WorkspaceSettings } from "@/lib/catalog-data";
-import { loadSettings, resetWorkspaceData, saveSettings } from "@/lib/storage";
 
 const TONE_PRESETS: Array<{
   id: WorkspaceSettings["tonePreset"];
@@ -29,38 +36,87 @@ export default function SettingsPage() {
     name: string;
     email: string;
     storeName: string;
+    role: "admin" | "editor" | "viewer";
     isDemo: boolean;
   } | null>(null);
-  const [settings, setSettings] = useState<WorkspaceSettings>(DEFAULT_SETTINGS);
-  const [saved, setSaved] = useState(false);
-  const [resetDone, setResetDone] = useState(false);
+  const [settings, setSettings] = useState<WorkspaceSettings>({
+    ...DEFAULT_SETTINGS,
+    shopifyDomain: "",
+    shopifyDryRun: true,
+  });
+  const [integrations, setIntegrations] = useState<{
+    shopifyTokenConfigured: boolean;
+    shopifyEnvDomain: string | null;
+    aiConfigured: boolean;
+  }>({
+    shopifyTokenConfigured: false,
+    shopifyEnvDomain: null,
+    aiConfigured: false,
+  });
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const isAdmin = user?.role === "admin";
 
   useEffect(() => {
     let active = true;
-    fetch("/api/auth/me")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+    Promise.all([fetch("/api/auth/me"), fetch("/api/settings")]).then(
+      async ([meRes, setRes]) => {
         if (!active) return;
-        const u = data?.user || null;
-        setUser(u);
-        setSettings(loadSettings(u?.id || "demo"));
-      });
+        if (meRes.ok) {
+          const me = await meRes.json();
+          setUser(me?.user || null);
+        }
+        if (setRes.ok) {
+          const data = await setRes.json();
+          if (data.settings) setSettings(data.settings);
+          if (data.integrations) setIntegrations(data.integrations);
+        }
+      }
+    );
     return () => {
       active = false;
     };
   }, []);
 
-  function handleSave() {
-    saveSettings(user?.id || "demo", settings);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
+  async function handleSave() {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ kind: "err", text: data.error || "Could not save rules." });
+        return;
+      }
+      if (data.settings) setSettings(data.settings);
+      setNotice({ kind: "ok", text: "Saved workspace rules & guardrails to database." });
+    } catch {
+      setNotice({ kind: "err", text: "Network error while saving settings." });
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function handleResetDemoData() {
-    resetWorkspaceData(user?.id || "demo");
-    setSettings(DEFAULT_SETTINGS);
-    setResetDone(true);
-    setTimeout(() => setResetDone(false), 3000);
+  async function handleResetDemoData() {
+    if (!confirm("Reset starter catalog, Change Ledger, and workspace rules to defaults?")) return;
+    setNotice(null);
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset" }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setNotice({ kind: "err", text: data.error || "Reset failed." });
+      return;
+    }
+    setSettings({ ...DEFAULT_SETTINGS, shopifyDomain: "", shopifyDryRun: true });
+    setNotice({ kind: "ok", text: "Starter catalog & ledger restored on server." });
   }
 
   async function handleSignOut() {
@@ -71,12 +127,36 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-6 max-w-4xl">
+      {!isAdmin && user && (
+        <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          <Lock className="h-4 w-4 text-slate-500 shrink-0" />
+          <span>
+            Workspace guardrails are read-only for the <strong>{user.role}</strong> role. An{" "}
+            <strong>admin</strong> account is required to modify tone presets, banned buzzwords, or
+            marketplace length caps.
+          </span>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          className={`flex items-center gap-2 rounded-lg border px-4 py-3 text-sm ${
+            notice.kind === "ok"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : "border-red-200 bg-red-50 text-red-700"
+          }`}
+        >
+          {notice.kind === "ok" && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+          <span>{notice.text}</span>
+        </div>
+      )}
+
       {/* Brand Voice */}
       <Card className="border-slate-200">
         <CardHeader>
           <CardTitle className="text-base font-semibold">Category Brand Voice</CardTitle>
           <CardDescription className="text-xs">
-            Select the default tone preset applied by the Rewrite Optimizer across your catalog.
+            Enforced across single rewrites, bulk optimization, and Change Ledger server checks.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -87,8 +167,9 @@ export default function SettingsPage() {
                 <button
                   key={preset.id}
                   type="button"
+                  disabled={!isAdmin}
                   onClick={() => setSettings((s) => ({ ...s, tonePreset: preset.id }))}
-                  className={`rounded-xl border p-4 text-left transition-colors ${
+                  className={`rounded-xl border p-4 text-left transition-colors disabled:opacity-75 ${
                     selected
                       ? "border-emerald-600 bg-emerald-50/70"
                       : "border-slate-200 bg-white hover:bg-slate-50"
@@ -107,9 +188,10 @@ export default function SettingsPage() {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="banned">Banned Buzzwords (comma-separated)</Label>
+            <Label htmlFor="banned">Banned Buzzwords (comma-separated, actively enforced)</Label>
             <Input
               id="banned"
+              disabled={!isAdmin}
               value={settings.bannedBuzzwords}
               onChange={(e) => setSettings((s) => ({ ...s, bannedBuzzwords: e.target.value }))}
             />
@@ -119,6 +201,7 @@ export default function SettingsPage() {
             <Label htmlFor="notes">Guardrail Notes for Operators</Label>
             <Textarea
               id="notes"
+              disabled={!isAdmin}
               className="min-h-20 text-sm"
               value={settings.brandNotes}
               onChange={(e) => setSettings((s) => ({ ...s, brandNotes: e.target.value }))}
@@ -132,8 +215,8 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle className="text-base font-semibold">Marketplace Length Rules</CardTitle>
           <CardDescription className="text-xs">
-            Character and word caps used to validate drafts against Shopify, Amazon A9, and Google
-            Merchant Center guidelines.
+            Character and word caps checked live on every SKU across Shopify, Amazon A9, and Google
+            Merchant Center.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -142,6 +225,7 @@ export default function SettingsPage() {
               <Label>Shopify Title Max (chars)</Label>
               <Input
                 type="number"
+                disabled={!isAdmin}
                 value={settings.rules.shopifyTitleMax}
                 onChange={(e) =>
                   setSettings((s) => ({
@@ -155,6 +239,7 @@ export default function SettingsPage() {
               <Label>Shopify Meta Max (chars)</Label>
               <Input
                 type="number"
+                disabled={!isAdmin}
                 value={settings.rules.shopifyMetaMax}
                 onChange={(e) =>
                   setSettings((s) => ({
@@ -168,6 +253,7 @@ export default function SettingsPage() {
               <Label>Amazon A9 Title Max (chars)</Label>
               <Input
                 type="number"
+                disabled={!isAdmin}
                 value={settings.rules.amazonTitleMax}
                 onChange={(e) =>
                   setSettings((s) => ({
@@ -181,6 +267,7 @@ export default function SettingsPage() {
               <Label>GMC Title Max (chars)</Label>
               <Input
                 type="number"
+                disabled={!isAdmin}
                 value={settings.rules.gmcTitleMax}
                 onChange={(e) =>
                   setSettings((s) => ({
@@ -194,6 +281,7 @@ export default function SettingsPage() {
               <Label>Target Description Words</Label>
               <Input
                 type="number"
+                disabled={!isAdmin}
                 value={settings.rules.targetDescriptionWords}
                 onChange={(e) =>
                   setSettings((s) => ({
@@ -207,18 +295,80 @@ export default function SettingsPage() {
               />
             </div>
           </div>
+        </CardContent>
+      </Card>
+
+      {/* Shopify & AI Integration */}
+      <Card className="border-slate-200">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <Store className="h-4 w-4 text-emerald-600" />
+            Integrations &amp; Sync Safety
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Configure Shopify store domain and safe dry-run mode. Secrets are always read from
+            environment variables — never stored in browser or database.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Shopify Store Domain</Label>
+              <Input
+                disabled={!isAdmin}
+                placeholder="your-store.myshopify.com"
+                value={settings.shopifyDomain ?? ""}
+                onChange={(e) => setSettings((s) => ({ ...s, shopifyDomain: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Environment Token Status</Label>
+              <div className="flex h-10 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 text-xs">
+                <Badge
+                  className={
+                    integrations.shopifyTokenConfigured
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-amber-50 text-amber-800 border-amber-200"
+                  }
+                >
+                  {integrations.shopifyTokenConfigured
+                    ? "SHOPIFY_ACCESS_TOKEN set"
+                    : "Not connected (CSV mode)"}
+                </Badge>
+                <Badge
+                  className={
+                    integrations.aiConfigured
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-slate-100 text-slate-700 border-slate-200"
+                  }
+                >
+                  {integrations.aiConfigured ? "Claude AI live" : "Deterministic mode"}
+                </Badge>
+              </div>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              disabled={!isAdmin}
+              checked={settings.shopifyDryRun !== false}
+              onChange={(e) => setSettings((s) => ({ ...s, shopifyDryRun: e.target.checked }))}
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+            />
+            Enforce <strong>dry-run mode</strong> (require explicit Change Ledger approval before
+            any external storefront write)
+          </label>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
-            <Button onClick={handleSave} className="gap-2 bg-emerald-600 text-white hover:bg-emerald-700">
+            <Button
+              onClick={() => void handleSave()}
+              disabled={!isAdmin || saving}
+              className="gap-2 bg-emerald-600 text-white hover:bg-emerald-700"
+            >
               <Save className="h-4 w-4" />
-              Save Rules
+              {saving ? "Saving..." : "Save Rules"}
             </Button>
-            {saved && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                <CheckCircle2 className="h-4 w-4" />
-                Saved to workspace settings.
-              </span>
-            )}
           </div>
         </CardContent>
       </Card>
@@ -226,13 +376,7 @@ export default function SettingsPage() {
       {/* Account & Data */}
       <Card className="border-slate-200">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Store className="h-4 w-4 text-emerald-600" />
-            Account &amp; Workspace Data
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Catalog, Change Ledger, and settings are stored locally in your browser per account.
-          </CardDescription>
+          <CardTitle className="text-base font-semibold">Account &amp; Workspace Data</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           {user && (
@@ -246,8 +390,8 @@ export default function SettingsPage() {
                 <p className="font-semibold text-slate-900">{user.email}</p>
               </div>
               <div>
-                <p className="text-slate-500">Store</p>
-                <p className="font-semibold text-slate-900">{user.storeName}</p>
+                <p className="text-slate-500">Role</p>
+                <p className="font-semibold capitalize text-slate-900">{user.role}</p>
               </div>
               <div>
                 <p className="text-slate-500">Session Security</p>
@@ -260,24 +404,26 @@ export default function SettingsPage() {
           )}
 
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="outline" size="sm" onClick={handleResetDemoData} className="gap-1.5">
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset Starter Catalog &amp; Ledger
-            </Button>
+            {isAdmin && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleResetDemoData()}
+                className="gap-1.5"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Starter Catalog &amp; Ledger
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
-              onClick={handleSignOut}
+              onClick={() => void handleSignOut()}
               className="gap-1.5 text-red-700 border-red-200 hover:bg-red-50"
             >
               <LogOut className="h-3.5 w-3.5" />
               Sign out
             </Button>
-            {resetDone && (
-              <span className="text-xs font-medium text-emerald-700">
-                Starter catalog &amp; ledger restored.
-              </span>
-            )}
           </div>
         </CardContent>
       </Card>

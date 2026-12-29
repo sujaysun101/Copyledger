@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
+  Ban,
   CheckCircle2,
   Download,
   History,
@@ -12,6 +13,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,30 +24,22 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   DEFAULT_SETTINGS,
   type CatalogSku,
-  type LedgerRevision,
   type WorkspaceSettings,
 } from "@/lib/catalog-data";
 import {
   buildCatalogCsv,
+  checkMarketplaceCompliance,
   checkRewrite,
-  checkTitle,
+  findBannedBuzzwords,
   scoreListing,
   type GeneratedListing,
 } from "@/lib/listing-guard";
-import {
-  loadCatalog,
-  loadLedger,
-  loadSettings,
-  saveCatalog,
-  saveLedger,
-} from "@/lib/storage";
 
 function OptimizerWorkspace() {
   const searchParams = useSearchParams();
   const initialSkuParam = searchParams.get("sku") || "";
 
-  const [userKey, setUserKey] = useState("demo");
-  const [authorName, setAuthorName] = useState("Catalog Manager");
+  const [userRole, setUserRole] = useState<"admin" | "editor" | "viewer">("editor");
   const [catalog, setCatalog] = useState<CatalogSku[]>([]);
   const [settings, setSettings] = useState<WorkspaceSettings>(DEFAULT_SETTINGS);
   const [selectedSku, setSelectedSku] = useState<string>("");
@@ -66,29 +60,32 @@ function OptimizerWorkspace() {
 
   const [generated, setGenerated] = useState<GeneratedListing | null>(null);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
 
+  const canEdit = userRole === "admin" || userRole === "editor";
+
   useEffect(() => {
     let active = true;
-    fetch("/api/auth/me")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+    Promise.all([fetch("/api/auth/me"), fetch("/api/catalog")])
+      .then(async ([meRes, catRes]) => {
         if (!active) return;
-        const key = data?.user?.id || "demo";
-        const name = data?.user?.name || "Catalog Manager";
-        setUserKey(key);
-        setAuthorName(name);
-        const items = loadCatalog(key);
-        const loadedSettings = loadSettings(key);
-        setCatalog(items);
-        setSettings(loadedSettings);
-
-        const match =
-          items.find((i) => i.sku === initialSkuParam) || items[0] || null;
-        if (match) {
-          applySkuToForm(match);
+        if (meRes.ok) {
+          const me = await meRes.json();
+          if (me?.user?.role) setUserRole(me.user.role);
         }
+        if (catRes.ok) {
+          const data = await catRes.json();
+          const items: CatalogSku[] = Array.isArray(data.items) ? data.items : [];
+          setCatalog(items);
+          if (data.settings) setSettings(data.settings);
+          const match = items.find((i) => i.sku === initialSkuParam) || items[0] || null;
+          if (match) applySkuToForm(match);
+        }
+      })
+      .catch(() => {
+        if (active) setError("Failed to load workspace data.");
       });
     return () => {
       active = false;
@@ -144,6 +141,17 @@ function OptimizerWorkspace() {
     [form.sourceDescription, form.draftDescription]
   );
 
+  const liveBannedHits = useMemo(
+    () =>
+      findBannedBuzzwords(
+        `${form.draftTitle} ${form.draftDescription}`,
+        settings.bannedBuzzwords
+      ),
+    [form.draftTitle, form.draftDescription, settings.bannedBuzzwords]
+  );
+
+  const liveSafe = liveDiff.safe && liveBannedHits.length === 0;
+
   const liveSeo = useMemo(
     () =>
       scoreListing(
@@ -162,14 +170,15 @@ function OptimizerWorkspace() {
     ]
   );
 
-  const titleCheckShopify = useMemo(
+  const liveCompliance = useMemo(
     () =>
-      checkTitle(
+      checkMarketplaceCompliance(
         form.draftTitle,
-        form.keyword ? [form.keyword] : [],
-        settings.rules.shopifyTitleMax
+        form.draftDescription,
+        form.metaDescription,
+        settings.rules
       ),
-    [form.draftTitle, form.keyword, settings.rules.shopifyTitleMax]
+    [form.draftTitle, form.draftDescription, form.metaDescription, settings.rules]
   );
 
   async function runRewrite() {
@@ -216,92 +225,52 @@ function OptimizerWorkspace() {
     }
   }
 
-  function handleSaveToLedger() {
+  async function handleSaveToLedger() {
     if (!form.productName.trim()) return;
-    const nowIso = new Date().toISOString();
-    const existing = catalog.find((i) => i.sku === form.sku);
-    const beforeSeo = existing
-      ? scoreListing(
-          existing.title,
-          existing.currentDescription,
-          existing.keyword,
-          existing.tags,
-          settings.rules.targetDescriptionWords
-        ).total
-      : scoreListing(
-          form.currentTitle || form.productName,
-          form.sourceDescription,
-          form.keyword || form.productName,
-          [],
-          settings.rules.targetDescriptionWords
-        ).total;
-
-    const revision: LedgerRevision = {
-      id: `rev_${Date.now().toString(36)}`,
-      sku: form.sku,
-      productName: form.productName,
-      author: authorName,
-      timestamp: nowIso,
-      mode: generated?.mode === "ai" ? "ai" : "deterministic",
-      summary: liveDiff.safe
-        ? `Saved clean rewrite (SEO ${beforeSeo} → ${liveSeo.total}) with zero added claims.`
-        : `Saved with ${liveDiff.addedFacts.length} added fact(s) and ${liveDiff.addedPromises.length} added promise(s) flagged for review.`,
-      before: {
-        title: existing?.title || form.currentTitle || form.productName,
-        description: existing?.currentDescription || form.sourceDescription,
-        metaDescription: existing?.metaDescription || "",
-        seoScore: beforeSeo,
-      },
-      after: {
-        title: form.draftTitle,
-        description: form.draftDescription,
-        metaDescription: form.metaDescription,
-        seoScore: liveSeo.total,
-      },
-      addedFacts: liveDiff.addedFacts.map((f) => f.label),
-      droppedFacts: liveDiff.droppedFacts.map((f) => f.label),
-      addedPromises: liveDiff.addedPromises,
-      safe: liveDiff.safe,
-    };
-
-    const nextLedger = [revision, ...loadLedger(userKey)];
-    saveLedger(userKey, nextLedger);
-
-    const updatedSku: CatalogSku = existing
-      ? {
-          ...existing,
-          title: form.draftTitle,
-          currentDescription: form.draftDescription,
-          metaDescription: form.metaDescription,
-          updatedAt: nowIso,
-          lastAuthor: authorName,
-          specDriftWarning: !liveDiff.safe,
-        }
-      : {
+    setSaving(true);
+    setError("");
+    setSavedMessage("");
+    try {
+      const res = await fetch("/api/ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
           sku: form.sku,
           productName: form.productName,
-          title: form.draftTitle,
           category: form.category,
-          price: form.price || "$0.00",
+          price: form.price,
           targetAudience: form.targetAudience,
-          keyword: form.keyword || form.productName.toLowerCase(),
-          tags: form.keyword ? [form.keyword] : [],
-          originalDescription: form.sourceDescription,
-          currentDescription: form.draftDescription,
+          keyword: form.keyword || form.productName,
+          sourceDescription: form.sourceDescription,
+          draftTitle: form.draftTitle,
+          draftDescription: form.draftDescription,
           metaDescription: form.metaDescription,
-          updatedAt: nowIso,
-          lastAuthor: authorName,
-          specDriftWarning: !liveDiff.safe,
-        };
-
-    const nextCatalog = existing
-      ? catalog.map((i) => (i.sku === form.sku ? updatedSku : i))
-      : [updatedSku, ...catalog];
-
-    setCatalog(nextCatalog);
-    saveCatalog(userKey, nextCatalog);
-    setSelectedSku(updatedSku.sku);
-    setSavedMessage(`Revision ${revision.id} saved to Change Ledger.`);
+          mode: generated?.mode === "ai" ? "ai" : "deterministic",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to save revision.");
+        return;
+      }
+      const savedSku = data.sku as CatalogSku;
+      setCatalog((prev) => {
+        const exists = prev.some((i) => i.sku === savedSku.sku);
+        return exists
+          ? prev.map((i) => (i.sku === savedSku.sku ? savedSku : i))
+          : [savedSku, ...prev];
+      });
+      setSelectedSku(savedSku.sku);
+      setSavedMessage(
+        `Revision ${data.revision.id} persisted to database & Change Ledger (server verified: ${
+          data.revision.safe ? "safe" : "flagged for review"
+        }).`
+      );
+    } catch {
+      setError("Network error while saving revision.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   function handleExportCurrentCsv() {
@@ -313,7 +282,7 @@ function OptimizerWorkspace() {
         price: form.price,
         keyword: form.keyword,
         seoScore: liveSeo.total,
-        status: liveDiff.safe ? "verified" : "spec-drift-warning",
+        status: liveSafe ? "verified" : "review-required",
         description: form.draftDescription,
         metaDescription: form.metaDescription,
       },
@@ -329,6 +298,14 @@ function OptimizerWorkspace() {
 
   return (
     <div className="space-y-6">
+      {!canEdit && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          You are signed in with the <strong>viewer</strong> role (read-only). Generating rewrites
+          and saving ledger revisions require the <strong>editor</strong> or <strong>admin</strong>{" "}
+          role.
+        </div>
+      )}
+
       {/* Top Toolbar */}
       <Card className="border-slate-200">
         <CardContent className="flex flex-col gap-4 pt-6 md:flex-row md:items-end md:justify-between">
@@ -361,8 +338,8 @@ function OptimizerWorkspace() {
             </Button>
             <Button
               size="sm"
-              onClick={runRewrite}
-              disabled={loading}
+              onClick={() => void runRewrite()}
+              disabled={loading || !canEdit}
               className="gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700"
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -402,7 +379,7 @@ function OptimizerWorkspace() {
               <CardTitle className="text-base font-semibold">Source SKU Data</CardTitle>
               <CardDescription className="text-xs">
                 Anchor truth for the factual-diff guard. Any number, unit, or promise added outside
-                this box will be flagged.
+                this box will be flagged server-side on save.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -472,8 +449,8 @@ function OptimizerWorkspace() {
               <div>
                 <CardTitle className="text-base font-semibold">Rewritten Draft</CardTitle>
                 <CardDescription className="text-xs">
-                  Edit directly or generate above. Every keystroke updates the live SEO &amp;
-                  factual-diff guard.
+                  Every keystroke updates the live factual-diff, banned-buzzword, SEO, and
+                  marketplace compliance guards.
                 </CardDescription>
               </div>
               {generated && (
@@ -539,25 +516,26 @@ function OptimizerWorkspace() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <p className="text-xs text-slate-500">
-                  Saving updates your catalog row and records an immutable before/after revision.
+                  Server recomputes all guard checks on save so audit history cannot be spoofed.
                 </p>
                 <Button
-                  onClick={handleSaveToLedger}
+                  onClick={() => void handleSaveToLedger()}
+                  disabled={saving || !canEdit}
                   className="gap-2 bg-slate-900 text-white hover:bg-slate-800"
                 >
                   <Save className="h-4 w-4" />
-                  Save Revision to Change Ledger
+                  {saving ? "Saving..." : "Save Revision to Change Ledger"}
                 </Button>
               </div>
             </CardContent>
           </Card>
         </div>
 
-        {/* Right: Live Factual-Diff Guard & SEO Scorecard */}
+        {/* Right: Guardrails, Compliance & SEO */}
         <div className="space-y-6 lg:col-span-5">
           <Card
             className={
-              liveDiff.safe
+              liveSafe
                 ? "border-emerald-200 bg-emerald-50/30"
                 : "border-amber-300 bg-amber-50/30"
             }
@@ -565,35 +543,35 @@ function OptimizerWorkspace() {
             <CardHeader>
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                  {liveDiff.safe ? (
+                  {liveSafe ? (
                     <ShieldCheck className="h-5 w-5 text-emerald-600" />
                   ) : (
                     <ShieldAlert className="h-5 w-5 text-amber-600" />
                   )}
-                  Factual-Diff Guard
+                  Factual-Diff &amp; Brand Guard
                 </CardTitle>
                 <Badge
                   className={
-                    liveDiff.safe
+                    liveSafe
                       ? "bg-emerald-100 text-emerald-800 border-emerald-200"
                       : "bg-amber-100 text-amber-900 border-amber-300"
                   }
                 >
-                  {liveDiff.safe ? "Safe" : "Review Required"}
+                  {liveSafe ? "Safe" : "Review Required"}
                 </Badge>
               </div>
               <CardDescription className="text-xs text-slate-600">
-                Mirrors <code className="font-mono">tools/factual_diff.py</code> to catch added
-                numbers, units, dropped specs, and risky promises.
+                Catches added numbers, dropped specs, risky promises, and workspace banned
+                buzzwords.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Added numbers / units (not in source)
+                  Added numbers / units
                 </p>
                 {liveDiff.addedFacts.length === 0 ? (
-                  <p className="mt-1.5 text-xs text-emerald-700">None detected.</p>
+                  <p className="mt-1 text-xs text-emerald-700">None detected.</p>
                 ) : (
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {liveDiff.addedFacts.map((fact) => (
@@ -613,7 +591,7 @@ function OptimizerWorkspace() {
                   Added promise claims
                 </p>
                 {liveDiff.addedPromises.length === 0 ? (
-                  <p className="mt-1.5 text-xs text-emerald-700">None detected.</p>
+                  <p className="mt-1 text-xs text-emerald-700">None detected.</p>
                 ) : (
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {liveDiff.addedPromises.map((promise) => (
@@ -630,10 +608,31 @@ function OptimizerWorkspace() {
 
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Banned buzzwords
+                </p>
+                {liveBannedHits.length === 0 ? (
+                  <p className="mt-1 text-xs text-emerald-700">No banned buzzwords found.</p>
+                ) : (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {liveBannedHits.map((term) => (
+                      <span
+                        key={term}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-900"
+                      >
+                        <Ban className="h-3 w-3" />
+                        {term}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                   Dropped source numbers / units
                 </p>
                 {liveDiff.droppedFacts.length === 0 ? (
-                  <p className="mt-1.5 text-xs text-slate-600">All source specs retained.</p>
+                  <p className="mt-1 text-xs text-slate-600">All source specs retained.</p>
                 ) : (
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {liveDiff.droppedFacts.map((fact) => (
@@ -653,16 +652,56 @@ function OptimizerWorkspace() {
           <Card className="border-slate-200">
             <CardHeader>
               <div className="flex items-center justify-between">
+                <CardTitle className="text-base font-semibold">Marketplace Compliance</CardTitle>
+                <Badge
+                  className={
+                    liveCompliance.allPassed
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-slate-100 text-slate-700 border-slate-200"
+                  }
+                >
+                  {liveCompliance.passedCount}/{liveCompliance.totalCount} Passed
+                </Badge>
+              </div>
+              <CardDescription className="text-xs">
+                Checked against your configured rules in Voice &amp; Rules.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {liveCompliance.checks.map((c) => (
+                <div
+                  key={`${c.channel}-${c.metric}`}
+                  className="flex items-center justify-between rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs"
+                >
+                  <span className="flex items-center gap-2 font-medium text-slate-700">
+                    {c.passed ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                    )}
+                    {c.channel} &middot; {c.metric}
+                  </span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      c.passed ? "text-emerald-700" : "text-rose-700"
+                    }`}
+                  >
+                    {c.actual} / {c.kind === "max" ? `≤${c.limit}` : `≥${c.limit}`}
+                  </span>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card className="border-slate-200">
+            <CardHeader>
+              <div className="flex items-center justify-between">
                 <CardTitle className="text-base font-semibold">Deterministic SEO Score</CardTitle>
                 <span className="font-mono text-2xl font-bold text-slate-900">
                   {liveSeo.total}
                   <span className="text-sm font-normal text-slate-400">/100</span>
                 </span>
               </div>
-              <CardDescription className="text-xs">
-                Mirrors <code className="font-mono">tools/seo_score.py</code> &amp;{" "}
-                <code className="font-mono">title_length.py</code>.
-              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {[
@@ -689,21 +728,6 @@ function OptimizerWorkspace() {
                   </div>
                 </div>
               ))}
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-slate-600">Title length status</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {titleCheckShopify.status} ({titleCheckShopify.length} chars)
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-600">Keyword coverage</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {Math.round(titleCheckShopify.coverage * 100)}%
-                  </span>
-                </div>
-              </div>
             </CardContent>
           </Card>
 
