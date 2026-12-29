@@ -2,9 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   SESSION_COOKIE_NAME,
   getAdminConfigStatus,
-  getUserStore,
+  listStoredUsers,
   verifySessionToken,
 } from "@/lib/auth";
+import {
+  dbListAuditEvents,
+  dbListCatalogSkus,
+  dbListLedgerRevisions,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { RBAC_ROLE_MATRIX, maskEmail, requireRole } from "@/lib/rbac";
 
 export async function GET(req: NextRequest) {
@@ -16,7 +22,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const users = Array.from(getUserStore().values());
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const users = await listStoredUsers();
+  const catalog = await dbListCatalogSkus(wsId);
+  const ledger = await dbListLedgerRevisions(wsId);
+  const auditEvents = await dbListAuditEvents(wsId, 25);
+
   const roleCounts = {
     admin: users.filter((u) => u.role === "admin").length,
     editor: users.filter((u) => u.role === "editor").length,
@@ -29,6 +40,12 @@ export async function GET(req: NextRequest) {
       email: access.session.email,
       name: access.session.name,
       role: access.session.role,
+    },
+    workspaceSummary: {
+      workspaceId: wsId,
+      skuCount: catalog.length,
+      revisionCount: ledger.length,
+      flaggedSkus: catalog.filter((s) => s.specDriftWarning).length,
     },
     userSummary: {
       total: users.length,
@@ -43,6 +60,7 @@ export async function GET(req: NextRequest) {
         createdAt: u.createdAt,
       })),
     },
+    auditEvents,
     roleMatrix: RBAC_ROLE_MATRIX,
     rollbackGuard: {
       requiredRole: "admin",

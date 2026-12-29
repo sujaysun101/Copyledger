@@ -1,6 +1,8 @@
 import {
   DEFAULT_MARKETPLACE_RULES,
+  checkMarketplaceCompliance,
   checkRewrite,
+  findBannedBuzzwords,
   scoreListing,
   type MarketplaceRules,
 } from "./listing-guard";
@@ -45,6 +47,7 @@ export interface LedgerRevision {
   addedFacts: string[];
   droppedFacts: string[];
   addedPromises: string[];
+  bannedHits?: string[];
   safe: boolean;
   rolledBack?: boolean;
 }
@@ -58,6 +61,8 @@ export interface WorkspaceSettings {
   bannedBuzzwords: string;
   brandNotes: string;
   rules: MarketplaceRules;
+  shopifyDomain?: string;
+  shopifyDryRun?: boolean;
 }
 
 export const DEFAULT_SETTINGS: WorkspaceSettings = {
@@ -327,8 +332,22 @@ export const STARTER_LEDGER: LedgerRevision[] = [
   },
 ];
 
-export function evaluateSku(sku: CatalogSku, targetWords = 50) {
+export function evaluateSku(
+  sku: CatalogSku,
+  targetWords = 50,
+  bannedBuzzwords = "",
+  rules: MarketplaceRules = DEFAULT_MARKETPLACE_RULES
+) {
   const seo = scoreListing(sku.title, sku.currentDescription, sku.keyword, sku.tags, targetWords);
   const diff = checkRewrite(sku.originalDescription, sku.currentDescription);
-  return { seo, diff };
+  const bannedHits = bannedBuzzwords
+    ? findBannedBuzzwords(`${sku.title} ${sku.currentDescription}`, bannedBuzzwords)
+    : [];
+  const compliance = checkMarketplaceCompliance(
+    sku.title,
+    sku.currentDescription,
+    sku.metaDescription,
+    rules
+  );
+  return { seo, diff, bannedHits, compliance };
 }

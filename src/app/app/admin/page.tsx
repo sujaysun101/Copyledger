@@ -11,9 +11,11 @@ import {
   GitBranch,
   ArrowLeft,
 } from "lucide-react";
-import { getAdminConfigStatus, getServerSession, getUserStore } from "@/lib/auth";
+import { getAdminConfigStatus, getServerSession, listStoredUsers } from "@/lib/auth";
+import { dbListAuditEvents, dbWorkspaceIdForUser } from "@/lib/db-adapter";
 import { RBAC_ROLE_MATRIX, maskEmail, requireRole } from "@/lib/rbac";
 import { Badge } from "@/components/ui/badge";
+import { AdminTeamPanel } from "@/components/admin-team-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -99,13 +101,24 @@ export default async function AdminPage() {
     );
   }
 
-  const users = Array.from(getUserStore().values());
+  const users = await listStoredUsers();
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const auditEvents = await dbListAuditEvents(wsId, 20);
   const adminConfig = getAdminConfigStatus();
   const roleCounts = {
     admin: users.filter((u) => u.role === "admin").length,
     editor: users.filter((u) => u.role === "editor").length,
     viewer: users.filter((u) => u.role === "viewer").length,
   };
+  const teamUsers = users.map((u) => ({
+    id: u.id,
+    name: u.name,
+    emailMasked: maskEmail(u.email),
+    storeName: u.storeName,
+    role: u.role,
+    isDemo: u.isDemo,
+    createdAt: u.createdAt,
+  }));
 
   return (
     <div className="space-y-6">
@@ -341,43 +354,52 @@ export default async function AdminPage() {
         </section>
       </div>
 
-      {/* Sanitized Account Directory */}
+      <AdminTeamPanel initialUsers={teamUsers} currentAdminId={access.session.id} />
+
+      {/* Recent Audit Events */}
       <section className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
         <div className="border-b border-slate-200 px-6 py-4">
-          <h3 className="text-sm font-semibold text-slate-900">Account Audit Directory</h3>
+          <h3 className="text-sm font-semibold text-slate-900">Recent Audit Log</h3>
           <p className="mt-0.5 text-xs text-slate-500">
-            Emails are masked and password hashes are never returned to the client.
+            Immutable SQLite event trail for auth, CSV imports, bulk commits, rollbacks, and role
+            changes.
           </p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-6 py-3">User</th>
-                <th className="px-6 py-3">Email (masked)</th>
-                <th className="px-6 py-3">Store</th>
-                <th className="px-6 py-3">Role</th>
-                <th className="px-6 py-3">Account Type</th>
+                <th className="px-6 py-2.5">Timestamp</th>
+                <th className="px-6 py-2.5">Actor</th>
+                <th className="px-6 py-2.5">Action</th>
+                <th className="px-6 py-2.5">Target</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
-              {users.map((u) => (
-                <tr key={u.id} className="hover:bg-slate-50/70">
-                  <td className="px-6 py-3 font-medium text-slate-900">{u.name}</td>
-                  <td className="px-6 py-3 font-mono text-xs text-slate-600">
-                    {maskEmail(u.email)}
+            <tbody className="divide-y divide-slate-100">
+              {auditEvents.map((evt) => (
+                <tr key={evt.id} className="hover:bg-slate-50/70">
+                  <td className="px-6 py-2.5 font-mono text-slate-500">
+                    {new Date(evt.createdAt).toLocaleString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
                   </td>
-                  <td className="px-6 py-3 text-slate-600">{u.storeName}</td>
-                  <td className="px-6 py-3">
-                    <Badge className={`${roleBadgeClass(u.role)} font-medium`}>
-                      {u.role}
-                    </Badge>
+                  <td className="px-6 py-2.5 text-slate-700">{maskEmail(evt.actorEmail)}</td>
+                  <td className="px-6 py-2.5 font-mono font-semibold text-slate-900">
+                    {evt.action}
                   </td>
-                  <td className="px-6 py-3 text-xs text-slate-500">
-                    {u.isDemo ? "Demo sandbox" : u.id === "usr_admin_env" ? "Env-seeded admin" : "Registered"}
-                  </td>
+                  <td className="px-6 py-2.5 text-slate-600">{evt.target}</td>
                 </tr>
               ))}
+              {auditEvents.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="px-6 py-6 text-center text-slate-500">
+                    No audit events recorded yet. Actions will appear here automatically.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

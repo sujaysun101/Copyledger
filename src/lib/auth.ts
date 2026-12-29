@@ -1,5 +1,12 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
+import {
+  DEMO_WORKSPACE_ID,
+  dbFindUserByEmail,
+  dbListAllUsers,
+  dbUpsertUser,
+  type DbUser,
+} from "./db-adapter";
 import { isValidRole, maskEmail, type UserRole } from "./rbac";
 import { SESSION_COOKIE_NAME, type SessionPayload } from "./session-edge";
 
@@ -9,6 +16,7 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 export interface StoredUser {
   id: string;
+  workspaceId: string;
   email: string;
   name: string;
   storeName: string;
@@ -67,7 +75,9 @@ function toBase64Url(input: Buffer | string): string {
 }
 
 function fromBase64Url(input: string): string {
-  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (input.length % 4)) % 4);
   return Buffer.from(padded, "base64").toString("utf8");
 }
 
@@ -138,15 +148,30 @@ export async function getServerSession(): Promise<SessionPayload | null> {
   return verifySessionToken(token);
 }
 
-// In-memory demo user store persisted on globalThis across HMR / warm requests.
-// Note: Signed cookies keep sessions valid across serverless instances;
-// for multi-tenant production persistence, connect PostgreSQL or the FastAPI backend.
 const globalForAuth = globalThis as unknown as {
-  __copyledgerUsers?: Map<string, StoredUser>;
   __copyledgerAdminSeedKey?: string;
+  __copyledgerDemoSeeded?: boolean;
 };
 
-function ensureEnvAdminSeeded(map: Map<string, StoredUser>): void {
+async function ensureSeededUsers(): Promise<void> {
+  if (!globalForAuth.__copyledgerDemoSeeded) {
+    const demoEmail = "demo@copyledger.app";
+    if (!(await dbFindUserByEmail(demoEmail))) {
+      await dbUpsertUser({
+        id: "usr_demo_store",
+        workspaceId: DEMO_WORKSPACE_ID,
+        email: demoEmail,
+        name: "Demo Catalog Manager",
+        storeName: "Hearth & Trail Supply",
+        role: "editor",
+        passwordHash: hashPassword("demo-copyledger-2026"),
+        isDemo: true,
+        createdAt: "2026-12-01T09:00:00.000Z",
+      });
+    }
+    globalForAuth.__copyledgerDemoSeeded = true;
+  }
+
   const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || "";
   const adminName = (process.env.ADMIN_NAME || "").trim() || "Workspace Administrator";
@@ -156,26 +181,19 @@ function ensureEnvAdminSeeded(map: Map<string, StoredUser>): void {
     return;
   }
 
-  // Track a non-plaintext digest so seeding stays idempotent without re-hashing on every request.
   const seedKey = crypto
     .createHash("sha256")
     .update(`${adminEmail}|${adminName}|${adminStoreName}|${adminPassword}`)
     .digest("hex");
 
-  const existing = map.get(adminEmail);
+  const existing = await dbFindUserByEmail(adminEmail);
   if (globalForAuth.__copyledgerAdminSeedKey === seedKey && existing && existing.role === "admin") {
     return;
   }
 
-  // Remove any previously env-seeded admin under an older email to avoid stale duplicates.
-  for (const [key, user] of map.entries()) {
-    if (user.id === "usr_admin_env" && key !== adminEmail) {
-      map.delete(key);
-    }
-  }
-
-  map.set(adminEmail, {
+  await dbUpsertUser({
     id: "usr_admin_env",
+    workspaceId: DEMO_WORKSPACE_ID,
     email: adminEmail,
     name: adminName,
     storeName: adminStoreName,
@@ -187,31 +205,34 @@ function ensureEnvAdminSeeded(map: Map<string, StoredUser>): void {
   globalForAuth.__copyledgerAdminSeedKey = seedKey;
 }
 
-export function getUserStore(): Map<string, StoredUser> {
-  if (!globalForAuth.__copyledgerUsers) {
-    const map = new Map<string, StoredUser>();
-    const demoEmail = "demo@copyledger.app";
-    map.set(demoEmail, {
-      id: "usr_demo_store",
-      email: demoEmail,
-      name: "Demo Catalog Manager",
-      storeName: "Hearth & Trail Supply",
-      role: "editor",
-      passwordHash: hashPassword("demo-copyledger-2026"),
-      isDemo: true,
-      createdAt: "2026-12-01T09:00:00.000Z",
-    });
-    globalForAuth.__copyledgerUsers = map;
-  }
-  ensureEnvAdminSeeded(globalForAuth.__copyledgerUsers);
-  return globalForAuth.__copyledgerUsers;
+export async function ensureUsersReady(): Promise<void> {
+  await ensureSeededUsers();
+}
+
+export async function getStoredUserByEmail(email: string): Promise<DbUser | null> {
+  await ensureSeededUsers();
+  return dbFindUserByEmail(email);
+}
+
+export async function createStoredUser(user: StoredUser): Promise<void> {
+  await ensureSeededUsers();
+  await dbUpsertUser(user);
+}
+
+export async function listStoredUsers(): Promise<DbUser[]> {
+  await ensureSeededUsers();
+  return dbListAllUsers();
 }
 
 export function getAdminConfigStatus(): AdminConfigStatus {
   const emailRaw = (process.env.ADMIN_EMAIL || "").trim();
-  const passwordConfigured = Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length > 0);
+  const passwordConfigured = Boolean(
+    process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length > 0
+  );
   const nameRaw = (process.env.ADMIN_NAME || "").trim();
-  const authSecretConfigured = Boolean(process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim().length > 0);
+  const authSecretConfigured = Boolean(
+    process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim().length > 0
+  );
 
   return {
     emailConfigured: emailRaw.length > 0,

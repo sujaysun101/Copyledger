@@ -1,13 +1,25 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
+  createStoredUser,
   getSessionCookieOptions,
-  getUserStore,
+  getStoredUserByEmail,
   hashPassword,
   signSessionToken,
 } from "@/lib/auth";
+import { dbLogAuditEvent } from "@/lib/db-adapter";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIp(req.headers);
+  const limit = checkRateLimit(`register:${ip}`, 8, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many registration attempts. Please try again shortly." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } }
+    );
+  }
+
   try {
     const body = (await req.json()) as {
       name?: string;
@@ -16,9 +28,9 @@ export async function POST(req: NextRequest) {
       password?: string;
     };
 
-    const name = (body.name || "").trim();
-    const storeName = (body.storeName || "").trim() || "My Commerce Store";
-    const email = (body.email || "").trim().toLowerCase();
+    const name = (body.name || "").trim().slice(0, 120);
+    const storeName = (body.storeName || "").trim().slice(0, 120) || "My Commerce Store";
+    const email = (body.email || "").trim().toLowerCase().slice(0, 180);
     const password = body.password || "";
 
     if (!name || name.length < 2) {
@@ -34,8 +46,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const users = getUserStore();
-    if (users.has(email)) {
+    if (await getStoredUserByEmail(email)) {
       return NextResponse.json(
         { error: "An account with this email already exists. Try signing in." },
         { status: 409 }
@@ -43,10 +54,12 @@ export async function POST(req: NextRequest) {
     }
 
     const userId = `usr_${crypto.randomBytes(8).toString("hex")}`;
+    const workspaceId = `ws_${crypto.randomBytes(8).toString("hex")}`;
     // Self-registered accounts always receive the least-privileged operator role ("editor").
     const assignedRole = "editor" as const;
     const storedUser = {
       id: userId,
+      workspaceId,
       email,
       name,
       storeName,
@@ -55,7 +68,16 @@ export async function POST(req: NextRequest) {
       isDemo: false,
       createdAt: new Date().toISOString(),
     };
-    users.set(email, storedUser);
+    await createStoredUser(storedUser);
+
+    await dbLogAuditEvent({
+      workspaceId,
+      actorId: userId,
+      actorEmail: email,
+      action: "auth.register",
+      target: email,
+      metadata: { role: assignedRole, storeName },
+    });
 
     const token = signSessionToken({
       id: storedUser.id,
