@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { getDbInfo } from "@/lib/db";
+import { getActiveDbHealth } from "@/lib/db-adapter";
 
 export async function GET() {
-  const db = getDbInfo();
+  const db = await getActiveDbHealth();
   const aiConfigured = Boolean(
     process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY.trim().length > 0
   );
@@ -14,10 +14,7 @@ export async function GET() {
     {
       status: db.ok ? "ok" : "degraded",
       version: "1.0.0",
-      database: {
-        driver: db.driver,
-        ok: db.ok,
-      },
+      database: db,
       aiMode: aiConfigured ? "claude" : "deterministic",
       shopifyConfigured,
       timestamp: new Date().toISOString(),
