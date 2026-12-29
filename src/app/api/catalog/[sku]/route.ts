@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  deleteCatalogSku,
-  getCatalogSku,
-  logAuditEvent,
-  upsertCatalogSku,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbDeleteCatalogSku,
+  dbGetCatalogSku,
+  dbLogAuditEvent,
+  dbUpsertCatalogSku,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { MAX_FIELD_LENGTHS, checkRewrite } from "@/lib/listing-guard";
 import { requireRole } from "@/lib/rbac";
 
@@ -23,8 +23,8 @@ export async function GET(
 
   const { sku } = await context.params;
   const decodedSku = decodeURIComponent(sku);
-  const wsId = workspaceIdForUser(access.session);
-  const item = getCatalogSku(wsId, decodedSku);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const item = await dbGetCatalogSku(wsId, decodedSku);
   if (!item) {
     return NextResponse.json({ error: "SKU not found." }, { status: 404 });
   }
@@ -44,8 +44,8 @@ export async function PATCH(
 
   const { sku } = await context.params;
   const decodedSku = decodeURIComponent(sku);
-  const wsId = workspaceIdForUser(access.session);
-  const existing = getCatalogSku(wsId, decodedSku);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const existing = await dbGetCatalogSku(wsId, decodedSku);
   if (!existing) {
     return NextResponse.json({ error: "SKU not found." }, { status: 404 });
   }
@@ -97,8 +97,8 @@ export async function PATCH(
       specDriftWarning: !diff.safe,
     };
 
-    upsertCatalogSku(wsId, updated);
-    logAuditEvent({
+    await dbUpsertCatalogSku(wsId, updated);
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,
@@ -125,13 +125,13 @@ export async function DELETE(
 
   const { sku } = await context.params;
   const decodedSku = decodeURIComponent(sku);
-  const wsId = workspaceIdForUser(access.session);
-  const deleted = deleteCatalogSku(wsId, decodedSku);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const deleted = await dbDeleteCatalogSku(wsId, decodedSku);
   if (!deleted) {
     return NextResponse.json({ error: "SKU not found." }, { status: 404 });
   }
 
-  logAuditEvent({
+  await dbLogAuditEvent({
     workspaceId: wsId,
     actorId: access.session.id,
     actorEmail: access.session.email,

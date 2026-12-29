@@ -2,13 +2,13 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  getCatalogSku,
-  getWorkspaceSettings,
-  insertLedgerRevision,
-  logAuditEvent,
-  upsertCatalogSku,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbGetCatalogSku,
+  dbGetWorkspaceSettings,
+  dbInsertLedgerRevision,
+  dbLogAuditEvent,
+  dbUpsertCatalogSku,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import {
   MAX_FIELD_LENGTHS,
   checkRewrite,
@@ -71,8 +71,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const wsId = workspaceIdForUser(access.session);
-    const settings = getWorkspaceSettings(wsId);
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    const settings = await dbGetWorkspaceSettings(wsId);
     const duplicateMode = body.duplicateMode === "update" ? "update" : "skip";
     const nowIso = new Date().toISOString();
 
@@ -81,14 +81,14 @@ export async function POST(req: NextRequest) {
     let skipped = parsed.skipped;
 
     for (const row of parsed.rows) {
-      const existing = getCatalogSku(wsId, row.sku);
+      const existing = await dbGetCatalogSku(wsId, row.sku);
       if (existing && duplicateMode === "skip") {
         skipped++;
         continue;
       }
 
       const diff = checkRewrite(row.originalDescription, row.currentDescription);
-      upsertCatalogSku(wsId, {
+      await dbUpsertCatalogSku(wsId, {
         sku: row.sku,
         productName: row.productName,
         title: row.title,
@@ -121,7 +121,7 @@ export async function POST(req: NextRequest) {
         firstRow.tags,
         settings.rules.targetDescriptionWords
       ).total;
-      insertLedgerRevision(
+      await dbInsertLedgerRevision(
         wsId,
         {
           id: `rev_${crypto.randomBytes(5).toString("hex")}`,
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    logAuditEvent({
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

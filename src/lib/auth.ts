@@ -2,11 +2,11 @@ import crypto from "crypto";
 import { cookies } from "next/headers";
 import {
   DEMO_WORKSPACE_ID,
-  findUserByEmail,
-  listAllUsers,
-  upsertUser,
+  dbFindUserByEmail,
+  dbListAllUsers,
+  dbUpsertUser,
   type DbUser,
-} from "./db";
+} from "./db-adapter";
 import { isValidRole, maskEmail, type UserRole } from "./rbac";
 import { SESSION_COOKIE_NAME, type SessionPayload } from "./session-edge";
 
@@ -153,11 +153,11 @@ const globalForAuth = globalThis as unknown as {
   __copyledgerDemoSeeded?: boolean;
 };
 
-function ensureSeededUsers(): void {
+async function ensureSeededUsers(): Promise<void> {
   if (!globalForAuth.__copyledgerDemoSeeded) {
     const demoEmail = "demo@copyledger.app";
-    if (!findUserByEmail(demoEmail)) {
-      upsertUser({
+    if (!(await dbFindUserByEmail(demoEmail))) {
+      await dbUpsertUser({
         id: "usr_demo_store",
         workspaceId: DEMO_WORKSPACE_ID,
         email: demoEmail,
@@ -186,12 +186,12 @@ function ensureSeededUsers(): void {
     .update(`${adminEmail}|${adminName}|${adminStoreName}|${adminPassword}`)
     .digest("hex");
 
-  const existing = findUserByEmail(adminEmail);
+  const existing = await dbFindUserByEmail(adminEmail);
   if (globalForAuth.__copyledgerAdminSeedKey === seedKey && existing && existing.role === "admin") {
     return;
   }
 
-  upsertUser({
+  await dbUpsertUser({
     id: "usr_admin_env",
     workspaceId: DEMO_WORKSPACE_ID,
     email: adminEmail,
@@ -205,34 +205,23 @@ function ensureSeededUsers(): void {
   globalForAuth.__copyledgerAdminSeedKey = seedKey;
 }
 
-export function ensureUsersReady(): void {
-  ensureSeededUsers();
+export async function ensureUsersReady(): Promise<void> {
+  await ensureSeededUsers();
 }
 
-export function getStoredUserByEmail(email: string): DbUser | null {
-  ensureSeededUsers();
-  return findUserByEmail(email);
+export async function getStoredUserByEmail(email: string): Promise<DbUser | null> {
+  await ensureSeededUsers();
+  return dbFindUserByEmail(email);
 }
 
-export function createStoredUser(user: StoredUser): void {
-  ensureSeededUsers();
-  upsertUser(user);
+export async function createStoredUser(user: StoredUser): Promise<void> {
+  await ensureSeededUsers();
+  await dbUpsertUser(user);
 }
 
-export function listStoredUsers(): DbUser[] {
-  ensureSeededUsers();
-  return listAllUsers();
-}
-
-// Legacy Map compatibility wrapper backed by SQLite
-export function getUserStore(): Map<string, StoredUser> {
-  ensureSeededUsers();
-  const users = listAllUsers();
-  const map = new Map<string, StoredUser>();
-  for (const u of users) {
-    map.set(u.email, u);
-  }
-  return map;
+export async function listStoredUsers(): Promise<DbUser[]> {
+  await ensureSeededUsers();
+  return dbListAllUsers();
 }
 
 export function getAdminConfigStatus(): AdminConfigStatus {

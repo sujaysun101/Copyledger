@@ -7,7 +7,7 @@ import {
   hashPassword,
   signSessionToken,
 } from "@/lib/auth";
-import { logAuditEvent } from "@/lib/db";
+import { dbLogAuditEvent } from "@/lib/db-adapter";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (getStoredUserByEmail(email)) {
+    if (await getStoredUserByEmail(email)) {
       return NextResponse.json(
         { error: "An account with this email already exists. Try signing in." },
         { status: 409 }
@@ -68,9 +68,9 @@ export async function POST(req: NextRequest) {
       isDemo: false,
       createdAt: new Date().toISOString(),
     };
-    createStoredUser(storedUser);
+    await createStoredUser(storedUser);
 
-    logAuditEvent({
+    await dbLogAuditEvent({
       workspaceId,
       actorId: userId,
       actorEmail: email,

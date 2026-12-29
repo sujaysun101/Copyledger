@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
-import { getWorkspaceSettings, workspaceIdForUser } from "@/lib/db";
+import { dbGetWorkspaceSettings, dbWorkspaceIdForUser } from "@/lib/db-adapter";
 import {
   MAX_FIELD_LENGTHS,
   buildDeterministicRewrite,
@@ -44,8 +44,8 @@ export async function POST(req: NextRequest) {
       targetWords?: number;
     };
 
-    const wsId = workspaceIdForUser(access.session);
-    const settings = getWorkspaceSettings(wsId);
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    const settings = await dbGetWorkspaceSettings(wsId);
 
     const productName = (body.productName || "").trim().slice(0, MAX_FIELD_LENGTHS.productName);
     const currentDescription = (body.currentDescription || "")

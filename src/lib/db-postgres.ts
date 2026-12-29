@@ -280,6 +280,30 @@ export async function pgFindUserByEmail(email: string): Promise<DbUser | null> {
   return rows[0] ? mapUserRow(rows[0] as Record<string, unknown>) : null;
 }
 
+export async function pgFindUserById(id: string): Promise<DbUser | null> {
+  const pool = await ensureReady();
+  const { rows } = await pool.query("SELECT * FROM users WHERE id = $1", [id]);
+  return rows[0] ? mapUserRow(rows[0] as Record<string, unknown>) : null;
+}
+
+export async function pgUpdateUserRole(userId: string, role: UserRole): Promise<DbUser | null> {
+  const pool = await ensureReady();
+  await pool.query("UPDATE users SET role = $1 WHERE id = $2", [role, userId]);
+  return pgFindUserById(userId);
+}
+
+export async function pgWorkspaceIdForUser(user: {
+  id: string;
+  isDemo?: boolean;
+  role?: UserRole;
+}): Promise<string> {
+  if (user.isDemo || user.id === "usr_demo_store" || user.id === "usr_admin_env") {
+    return DEMO_WORKSPACE_ID;
+  }
+  const found = await pgFindUserById(user.id);
+  return found?.workspaceId || DEMO_WORKSPACE_ID;
+}
+
 export async function pgListAllUsers(): Promise<DbUser[]> {
   const pool = await ensureReady();
   const { rows } = await pool.query("SELECT * FROM users ORDER BY created_at DESC");
@@ -347,6 +371,18 @@ export async function pgListCatalogSkus(workspaceId: string): Promise<CatalogSku
   return rows.map((r) => mapCatalogRow(r as Record<string, unknown>));
 }
 
+export async function pgGetCatalogSku(
+  workspaceId: string,
+  sku: string
+): Promise<CatalogSku | null> {
+  const pool = await ensureReady();
+  const { rows } = await pool.query(
+    "SELECT * FROM catalog_skus WHERE workspace_id = $1 AND sku = $2",
+    [workspaceId, sku]
+  );
+  return rows[0] ? mapCatalogRow(rows[0] as Record<string, unknown>) : null;
+}
+
 export async function pgUpsertCatalogSku(workspaceId: string, item: CatalogSku): Promise<void> {
   const pool = await ensureReady();
   await pool.query(
@@ -403,26 +439,47 @@ export async function pgListLedgerRevisions(workspaceId: string): Promise<Ledger
     "SELECT * FROM ledger_revisions WHERE workspace_id = $1 ORDER BY timestamp DESC",
     [workspaceId]
   );
-  return rows.map((raw) => {
-    const r = raw as Record<string, unknown>;
-    return {
-      id: String(r.id),
-      sku: String(r.sku),
-      productName: String(r.product_name),
-      author: String(r.author),
-      timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
-      mode: String(r.mode) as LedgerRevision["mode"],
-      summary: String(r.summary),
-      before: r.before_json as LedgerRevision["before"],
-      after: r.after_json as LedgerRevision["after"],
-      addedFacts: Array.isArray(r.added_facts_json) ? (r.added_facts_json as string[]) : [],
-      droppedFacts: Array.isArray(r.dropped_facts_json) ? (r.dropped_facts_json as string[]) : [],
-      addedPromises: Array.isArray(r.added_promises_json) ? (r.added_promises_json as string[]) : [],
-      bannedHits: Array.isArray(r.banned_hits_json) ? (r.banned_hits_json as string[]) : [],
-      safe: Boolean(r.safe),
-      rolledBack: Boolean(r.rolled_back),
-    };
-  });
+  return rows.map((raw) => mapPgLedgerRow(raw as Record<string, unknown>));
+}
+
+function mapPgLedgerRow(r: Record<string, unknown>): LedgerRevision {
+  return {
+    id: String(r.id),
+    sku: String(r.sku),
+    productName: String(r.product_name),
+    author: String(r.author),
+    timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
+    mode: String(r.mode) as LedgerRevision["mode"],
+    summary: String(r.summary),
+    before: r.before_json as LedgerRevision["before"],
+    after: r.after_json as LedgerRevision["after"],
+    addedFacts: Array.isArray(r.added_facts_json) ? (r.added_facts_json as string[]) : [],
+    droppedFacts: Array.isArray(r.dropped_facts_json) ? (r.dropped_facts_json as string[]) : [],
+    addedPromises: Array.isArray(r.added_promises_json) ? (r.added_promises_json as string[]) : [],
+    bannedHits: Array.isArray(r.banned_hits_json) ? (r.banned_hits_json as string[]) : [],
+    safe: Boolean(r.safe),
+    rolledBack: Boolean(r.rolled_back),
+  };
+}
+
+export async function pgGetLedgerRevision(
+  workspaceId: string,
+  id: string
+): Promise<LedgerRevision | null> {
+  const pool = await ensureReady();
+  const { rows } = await pool.query(
+    "SELECT * FROM ledger_revisions WHERE workspace_id = $1 AND id = $2",
+    [workspaceId, id]
+  );
+  return rows[0] ? mapPgLedgerRow(rows[0] as Record<string, unknown>) : null;
+}
+
+export async function pgMarkLedgerRolledBack(workspaceId: string, id: string): Promise<void> {
+  const pool = await ensureReady();
+  await pool.query(
+    "UPDATE ledger_revisions SET rolled_back = TRUE WHERE workspace_id = $1 AND id = $2",
+    [workspaceId, id]
+  );
 }
 
 export async function pgInsertLedgerRevision(
@@ -478,6 +535,54 @@ export async function pgGetWorkspaceSettings(
     shopifyDomain: String(r.shopify_domain ?? ""),
     shopifyDryRun: Boolean(r.shopify_dry_run ?? true),
   };
+}
+
+export async function pgSaveWorkspaceSettings(
+  workspaceId: string,
+  settings: ExtendedWorkspaceSettings
+): Promise<void> {
+  const pool = await ensureReady();
+  await pool.query(
+    `INSERT INTO workspace_settings
+      (workspace_id, tone_preset, banned_buzzwords, brand_notes, rules_json, shopify_domain, shopify_dry_run, updated_at)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,NOW())
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       tone_preset = EXCLUDED.tone_preset,
+       banned_buzzwords = EXCLUDED.banned_buzzwords,
+       brand_notes = EXCLUDED.brand_notes,
+       rules_json = EXCLUDED.rules_json,
+       shopify_domain = EXCLUDED.shopify_domain,
+       shopify_dry_run = EXCLUDED.shopify_dry_run,
+       updated_at = NOW()`,
+    [
+      workspaceId,
+      settings.tonePreset,
+      settings.bannedBuzzwords,
+      settings.brandNotes,
+      JSON.stringify(settings.rules),
+      settings.shopifyDomain ?? "",
+      settings.shopifyDryRun !== false,
+    ]
+  );
+}
+
+export async function pgResetWorkspaceCatalog(workspaceId: string): Promise<void> {
+  const pool = await ensureReady();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM catalog_skus WHERE workspace_id = $1", [workspaceId]);
+    await client.query("DELETE FROM ledger_revisions WHERE workspace_id = $1", [workspaceId]);
+    await client.query("DELETE FROM workspace_settings WHERE workspace_id = $1", [workspaceId]);
+    await client.query("DELETE FROM workspaces WHERE id = $1", [workspaceId]);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+  await ensurePgWorkspaceSeeded(pool, workspaceId, "Hearth & Trail Supply", true);
 }
 
 export async function pgLogAuditEvent(params: {

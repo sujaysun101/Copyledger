@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  findUserById,
-  logAuditEvent,
-  updateUserRole,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbFindUserById,
+  dbLogAuditEvent,
+  dbUpdateUserRole,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { isValidRole, maskEmail, requireRole } from "@/lib/rbac";
 
 export async function PATCH(
@@ -20,7 +20,7 @@ export async function PATCH(
   }
 
   const { id } = await context.params;
-  const target = findUserById(id);
+  const target = await dbFindUserById(id);
   if (!target) {
     return NextResponse.json({ error: "User not found." }, { status: 404 });
   }
@@ -41,13 +41,13 @@ export async function PATCH(
       );
     }
 
-    const updated = updateUserRole(target.id, body.role);
+    const updated = await dbUpdateUserRole(target.id, body.role);
     if (!updated) {
       return NextResponse.json({ error: "Failed to update user role." }, { status: 500 });
     }
 
-    const wsId = workspaceIdForUser(access.session);
-    logAuditEvent({
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

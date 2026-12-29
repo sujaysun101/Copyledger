@@ -2,13 +2,13 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  getCatalogSku,
-  getWorkspaceSettings,
-  insertLedgerRevision,
-  logAuditEvent,
-  upsertCatalogSku,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbGetCatalogSku,
+  dbGetWorkspaceSettings,
+  dbInsertLedgerRevision,
+  dbLogAuditEvent,
+  dbUpsertCatalogSku,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import {
   MAX_FIELD_LENGTHS,
   buildDeterministicRewrite,
@@ -56,8 +56,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const wsId = workspaceIdForUser(access.session);
-    const settings = getWorkspaceSettings(wsId);
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    const settings = await dbGetWorkspaceSettings(wsId);
     const commitSafe = body.commitSafe === true;
     const nowIso = new Date().toISOString();
 
@@ -82,7 +82,7 @@ export async function POST(req: NextRequest) {
     }> = [];
 
     for (const skuCode of skuList) {
-      const existing = getCatalogSku(wsId, skuCode);
+      const existing = await dbGetCatalogSku(wsId, skuCode);
       if (!existing) continue;
 
       const beforeSeo = scoreListing(
@@ -131,7 +131,7 @@ export async function POST(req: NextRequest) {
 
       if (commitSafe && clean) {
         revisionId = `rev_${crypto.randomBytes(5).toString("hex")}`;
-        insertLedgerRevision(
+        await dbInsertLedgerRevision(
           wsId,
           {
             id: revisionId,
@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
           access.session.id
         );
 
-        upsertCatalogSku(wsId, {
+        await dbUpsertCatalogSku(wsId, {
           ...existing,
           title: rewrite.optimizedTitle,
           currentDescription: rewrite.fullDescription,
@@ -196,7 +196,7 @@ export async function POST(req: NextRequest) {
     }
 
     const committedCount = results.filter((r) => r.committed).length;
-    logAuditEvent({
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

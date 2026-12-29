@@ -8,7 +8,7 @@ import {
   listStoredUsers,
   verifySessionToken,
 } from "@/lib/auth";
-import { DEMO_WORKSPACE_ID, logAuditEvent, workspaceIdForUser } from "@/lib/db";
+import { DEMO_WORKSPACE_ID, dbLogAuditEvent, dbWorkspaceIdForUser } from "@/lib/db-adapter";
 import { isValidRole, maskEmail, requireRole, type UserRole } from "@/lib/rbac";
 
 export async function GET(req: NextRequest) {
@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const users = listStoredUsers().map((u) => ({
+  const users = (await listStoredUsers()).map((u) => ({
     id: u.id,
     name: u.name,
     emailMasked: maskEmail(u.email),
@@ -66,11 +66,11 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (getStoredUserByEmail(email)) {
+    if (await getStoredUserByEmail(email)) {
       return NextResponse.json({ error: "Email already exists." }, { status: 409 });
     }
 
-    const wsId = workspaceIdForUser(access.session) || DEMO_WORKSPACE_ID;
+    const wsId = (await dbWorkspaceIdForUser(access.session)) || DEMO_WORKSPACE_ID;
     const newUser = {
       id: `usr_${crypto.randomBytes(6).toString("hex")}`,
       workspaceId: wsId,
@@ -82,9 +82,9 @@ export async function POST(req: NextRequest) {
       isDemo: false,
       createdAt: new Date().toISOString(),
     };
-    createStoredUser(newUser);
+    await createStoredUser(newUser);
 
-    logAuditEvent({
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

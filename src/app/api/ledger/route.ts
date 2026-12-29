@@ -2,14 +2,14 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  getCatalogSku,
-  getWorkspaceSettings,
-  insertLedgerRevision,
-  listLedgerRevisions,
-  logAuditEvent,
-  upsertCatalogSku,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbGetCatalogSku,
+  dbGetWorkspaceSettings,
+  dbInsertLedgerRevision,
+  dbListLedgerRevisions,
+  dbLogAuditEvent,
+  dbUpsertCatalogSku,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import {
   MAX_FIELD_LENGTHS,
   checkRewrite,
@@ -26,8 +26,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const wsId = workspaceIdForUser(access.session);
-  const revisions = listLedgerRevisions(wsId);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const revisions = await dbListLedgerRevisions(wsId);
   return NextResponse.json({ revisions, count: revisions.length });
 }
 
@@ -71,9 +71,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "SKU and product name are required." }, { status: 400 });
     }
 
-    const wsId = workspaceIdForUser(access.session);
-    const settings = getWorkspaceSettings(wsId);
-    const existing = getCatalogSku(wsId, sku);
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    const settings = await dbGetWorkspaceSettings(wsId);
+    const existing = await dbGetCatalogSku(wsId, sku);
 
     const anchorSource = existing?.originalDescription || sourceDescription;
     const keyword = (body.keyword || existing?.keyword || productName)
@@ -152,7 +152,7 @@ export async function POST(req: NextRequest) {
       safe: isSafe,
     };
 
-    insertLedgerRevision(wsId, revision, access.session.id);
+    await dbInsertLedgerRevision(wsId, revision, access.session.id);
 
     const updatedSku = existing
       ? {
@@ -183,8 +183,8 @@ export async function POST(req: NextRequest) {
           specDriftWarning: !isSafe,
         };
 
-    upsertCatalogSku(wsId, updatedSku);
-    logAuditEvent({
+    await dbUpsertCatalogSku(wsId, updatedSku);
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

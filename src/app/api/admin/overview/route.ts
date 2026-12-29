@@ -6,11 +6,11 @@ import {
   verifySessionToken,
 } from "@/lib/auth";
 import {
-  listAuditEvents,
-  listCatalogSkus,
-  listLedgerRevisions,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbListAuditEvents,
+  dbListCatalogSkus,
+  dbListLedgerRevisions,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { RBAC_ROLE_MATRIX, maskEmail, requireRole } from "@/lib/rbac";
 
 export async function GET(req: NextRequest) {
@@ -22,11 +22,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const wsId = workspaceIdForUser(access.session);
-  const users = listStoredUsers();
-  const catalog = listCatalogSkus(wsId);
-  const ledger = listLedgerRevisions(wsId);
-  const auditEvents = listAuditEvents(wsId, 25);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const users = await listStoredUsers();
+  const catalog = await dbListCatalogSkus(wsId);
+  const ledger = await dbListLedgerRevisions(wsId);
+  const auditEvents = await dbListAuditEvents(wsId, 25);
 
   const roleCounts = {
     admin: users.filter((u) => u.role === "admin").length,

@@ -12,7 +12,7 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { getAdminConfigStatus, getServerSession, listStoredUsers } from "@/lib/auth";
-import { listAuditEvents, workspaceIdForUser } from "@/lib/db";
+import { dbListAuditEvents, dbWorkspaceIdForUser } from "@/lib/db-adapter";
 import { RBAC_ROLE_MATRIX, maskEmail, requireRole } from "@/lib/rbac";
 import { Badge } from "@/components/ui/badge";
 import { AdminTeamPanel } from "@/components/admin-team-panel";
@@ -101,9 +101,9 @@ export default async function AdminPage() {
     );
   }
 
-  const users = listStoredUsers();
-  const wsId = workspaceIdForUser(access.session);
-  const auditEvents = listAuditEvents(wsId, 20);
+  const users = await listStoredUsers();
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const auditEvents = await dbListAuditEvents(wsId, 20);
   const adminConfig = getAdminConfigStatus();
   const roleCounts = {
     admin: users.filter((u) => u.role === "admin").length,

@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  getCatalogSku,
-  getWorkspaceSettings,
-  listCatalogSkus,
-  logAuditEvent,
-  upsertCatalogSku,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbGetCatalogSku,
+  dbGetWorkspaceSettings,
+  dbListCatalogSkus,
+  dbLogAuditEvent,
+  dbUpsertCatalogSku,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { MAX_FIELD_LENGTHS, checkRewrite } from "@/lib/listing-guard";
 import { requireRole } from "@/lib/rbac";
 
@@ -19,9 +19,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const wsId = workspaceIdForUser(access.session);
-  const items = listCatalogSkus(wsId);
-  const settings = getWorkspaceSettings(wsId);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const items = await dbListCatalogSkus(wsId);
+  const settings = await dbGetWorkspaceSettings(wsId);
   return NextResponse.json({ items, settings, count: items.length });
 }
 
@@ -61,8 +61,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Product name is required." }, { status: 400 });
     }
 
-    const wsId = workspaceIdForUser(access.session);
-    if (getCatalogSku(wsId, sku)) {
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    if (await dbGetCatalogSku(wsId, sku)) {
       return NextResponse.json(
         { error: `SKU "${sku}" already exists in this workspace.` },
         { status: 409 }
@@ -110,8 +110,8 @@ export async function POST(req: NextRequest) {
       specDriftWarning: !diff.safe,
     };
 
-    upsertCatalogSku(wsId, item);
-    logAuditEvent({
+    await dbUpsertCatalogSku(wsId, item);
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

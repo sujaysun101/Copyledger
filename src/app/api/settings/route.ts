@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  getWorkspaceSettings,
-  logAuditEvent,
-  resetWorkspaceCatalog,
-  saveWorkspaceSettings,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbGetWorkspaceSettings,
+  dbLogAuditEvent,
+  dbResetWorkspaceCatalog,
+  dbSaveWorkspaceSettings,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { requireRole } from "@/lib/rbac";
 
 const ALLOWED_TONES = new Set([
@@ -30,8 +30,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const wsId = workspaceIdForUser(access.session);
-  const settings = getWorkspaceSettings(wsId);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const settings = await dbGetWorkspaceSettings(wsId);
   const shopifyTokenConfigured = Boolean(
     process.env.SHOPIFY_ACCESS_TOKEN && process.env.SHOPIFY_ACCESS_TOKEN.trim().length > 0
   );
@@ -80,8 +80,8 @@ export async function PUT(req: NextRequest) {
       shopifyDryRun?: boolean;
     };
 
-    const wsId = workspaceIdForUser(access.session);
-    const current = getWorkspaceSettings(wsId);
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    const current = await dbGetWorkspaceSettings(wsId);
 
     const tonePreset = ALLOWED_TONES.has(body.tonePreset || "")
       ? (body.tonePreset as typeof current.tonePreset)
@@ -109,8 +109,8 @@ export async function PUT(req: NextRequest) {
       shopifyDryRun: body.shopifyDryRun !== false,
     };
 
-    saveWorkspaceSettings(wsId, nextSettings);
-    logAuditEvent({
+    await dbSaveWorkspaceSettings(wsId, nextSettings);
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,
@@ -138,9 +138,9 @@ export async function POST(req: NextRequest) {
     if (body.action !== "reset") {
       return NextResponse.json({ error: "Unsupported action." }, { status: 400 });
     }
-    const wsId = workspaceIdForUser(access.session);
-    resetWorkspaceCatalog(wsId);
-    logAuditEvent({
+    const wsId = await dbWorkspaceIdForUser(access.session);
+    await dbResetWorkspaceCatalog(wsId);
+    await dbLogAuditEvent({
       workspaceId: wsId,
       actorId: access.session.id,
       actorEmail: access.session.email,

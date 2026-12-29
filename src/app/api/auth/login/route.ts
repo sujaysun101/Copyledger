@@ -7,7 +7,7 @@ import {
   signSessionToken,
   verifyPassword,
 } from "@/lib/auth";
-import { DEMO_WORKSPACE_ID, logAuditEvent } from "@/lib/db";
+import { DEMO_WORKSPACE_ID, dbLogAuditEvent } from "@/lib/db-adapter";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
@@ -27,13 +27,13 @@ export async function POST(req: NextRequest) {
       demo?: boolean;
     };
 
-    ensureUsersReady();
+    await ensureUsersReady();
 
     if (body.demo === true) {
       const demoUser = getDemoUserPayload();
       const token = signSessionToken(demoUser);
       const cookieOpts = getSessionCookieOptions();
-      logAuditEvent({
+      await dbLogAuditEvent({
         workspaceId: DEMO_WORKSPACE_ID,
         actorId: demoUser.id,
         actorEmail: demoUser.email,
@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
     }
 
-    const user = getStoredUserByEmail(email);
+    const user = await getStoredUserByEmail(email);
     if (!user || !verifyPassword(password, user.passwordHash)) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
     };
     const token = signSessionToken(payload);
     const cookieOpts = getSessionCookieOptions();
-    logAuditEvent({
+    await dbLogAuditEvent({
       workspaceId: user.workspaceId,
       actorId: user.id,
       actorEmail: user.email,

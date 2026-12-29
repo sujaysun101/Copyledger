@@ -2,14 +2,14 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import {
-  getCatalogSku,
-  getLedgerRevision,
-  insertLedgerRevision,
-  logAuditEvent,
-  markLedgerRolledBack,
-  upsertCatalogSku,
-  workspaceIdForUser,
-} from "@/lib/db";
+  dbGetCatalogSku,
+  dbGetLedgerRevision,
+  dbInsertLedgerRevision,
+  dbLogAuditEvent,
+  dbMarkLedgerRolledBack,
+  dbUpsertCatalogSku,
+  dbWorkspaceIdForUser,
+} from "@/lib/db-adapter";
 import { requireRole } from "@/lib/rbac";
 
 // Server-side RBAC enforcement: ONLY administrators can approve & execute rollbacks.
@@ -33,8 +33,8 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const wsId = workspaceIdForUser(access.session);
-  const target = getLedgerRevision(wsId, id);
+  const wsId = await dbWorkspaceIdForUser(access.session);
+  const target = await dbGetLedgerRevision(wsId, id);
 
   if (!target) {
     return NextResponse.json({ error: `Revision ${id} not found.` }, { status: 404 });
@@ -53,9 +53,9 @@ export async function POST(
   }
 
   const nowIso = new Date().toISOString();
-  const existingSku = getCatalogSku(wsId, target.sku);
+  const existingSku = await dbGetCatalogSku(wsId, target.sku);
   if (existingSku) {
-    upsertCatalogSku(wsId, {
+    await dbUpsertCatalogSku(wsId, {
       ...existingSku,
       title: target.before.title,
       currentDescription: target.before.description,
@@ -83,10 +83,10 @@ export async function POST(
     safe: true,
   };
 
-  insertLedgerRevision(wsId, rollbackRevision, access.session.id);
-  markLedgerRolledBack(wsId, target.id);
+  await dbInsertLedgerRevision(wsId, rollbackRevision, access.session.id);
+  await dbMarkLedgerRolledBack(wsId, target.id);
 
-  logAuditEvent({
+  await dbLogAuditEvent({
     workspaceId: wsId,
     actorId: access.session.id,
     actorEmail: access.session.email,
