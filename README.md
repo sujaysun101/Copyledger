@@ -1,10 +1,12 @@
-# Copyledger
+# Vellum *(formerly `Copyledger`)*
 
-Human-in-the-loop bulk product listing rewrite pipeline with a deterministic **factual-diff guard**, **SEO scorer**, and **versioned Change Ledger** with 1-click rollback.
+Human-in-the-loop **bulk e-commerce catalog merchandising & brand-voice desk**: import supplier CSVs, apply brand voice guardrails with a deterministic factual-diff check, review copy diffs, pass the Shopify pre-export checklist, and roll back revisions with one click.
+
+> **Auth note:** `AUTH_SECRET` (min 16 chars) is now **required** in production (fail-closed, zero fallback secret).
 
 **Live URL:** [https://shopify-listing-optimiser.vercel.app](https://shopify-listing-optimiser.vercel.app)
 
-## Why Copyledger
+## Why Vellum
 
 Ecommerce teams managing 500 to 5,000+ legacy SKUs face recurring issues with generic AI copywriters:
 - **Blank-page mismatch:** Most tools optimize single new posts instead of rewriting existing structured SKUs.
