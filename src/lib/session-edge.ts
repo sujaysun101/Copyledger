@@ -20,13 +20,13 @@ function isRoleValue(value: unknown): value is UserRole {
 }
 
 function getAuthSecret(): string {
-  const envSecret = process.env.AUTH_SECRET;
-  if (envSecret && envSecret.trim().length > 0) {
-    return envSecret;
+  const envSecret = process.env.AUTH_SECRET?.trim();
+  if (!envSecret || envSecret.length < 16) {
+    throw new Error(
+      "AUTH_SECRET environment variable must be set (minimum 16 characters)."
+    );
   }
-  // Safe development fallback so local/demo evaluation works without extra setup.
-  // Production deployments should always set AUTH_SECRET.
-  return "copyledger-dev-fallback-secret-set-AUTH_SECRET-in-prod";
+  return envSecret;
 }
 
 function base64UrlToUint8Array(input: string): Uint8Array {
