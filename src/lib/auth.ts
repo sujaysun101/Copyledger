@@ -29,11 +29,13 @@ export interface AdminConfigStatus {
 }
 
 function getAuthSecret(): string {
-  const envSecret = process.env.AUTH_SECRET;
-  if (envSecret && envSecret.trim().length > 0) {
-    return envSecret;
+  const envSecret = process.env.AUTH_SECRET?.trim();
+  if (!envSecret || envSecret.length < 16) {
+    throw new Error(
+      "AUTH_SECRET environment variable must be set (minimum 16 characters)."
+    );
   }
-  return "copyledger-dev-fallback-secret-set-AUTH_SECRET-in-prod";
+  return envSecret;
 }
 
 export function hashPassword(password: string): string {
